@@ -17,11 +17,79 @@ import edge_tts
 import httpx
 
 from . import config, subtitles
-from .ffmpeg_utils import probe_media, run_ffmpeg
+from .ffmpeg_utils import FFmpegRunError, probe_media, run_ffmpeg
 
 SAMPLE_RATE = 44100
 LEAD_SILENCE = 0.22
 TAIL_SILENCE = 0.55
+
+
+def bgm_preset(kind: str) -> dict[str, str] | None:
+    for p in config.BGM_PRESETS:
+        if p["id"] == kind:
+            return p
+    return None
+
+
+def _bgm_wave_filter(seconds: float) -> str:
+    """🌊 잔잔한 파도 앰비언트 — 핑크노이즈 + 저역 LFO 파도 리듬(5.5초 주기) + 넓은 에코."""
+    lfo = "(0.44+0.36*(0.5+0.5*sin(2*PI*t/5.5)))"
+    return (
+        f"highpass=f=45,lowpass=f=850,volume='{lfo}':eval=frame,"
+        "aecho=0.8:0.6:180|340:0.28|0.16,aformat=channel_layouts=stereo,"
+        f"afade=t=in:st=0:d=1.5,afade=t=out:st={max(seconds - 2.0, 0):.2f}:d=2.0,"
+        "loudnorm=I=-14:TP=-2.0:LRA=7,aresample=44100"
+    )
+
+
+def _bgm_lofi_filter(seconds: float) -> str:
+    """🎹 몽환적 감성 패드 (Lo-fi) — 따뜻한 Am7 코드 사인파 패드 + 로우패스 + 에코."""
+    return (
+        "tremolo=f=0.15:d=0.38,lowpass=f=1700,"
+        "aecho=0.8:0.72:380|520:0.28|0.2,aformat=channel_layouts=stereo,"
+        f"afade=t=in:st=0:d=1.5,afade=t=out:st={max(seconds - 2.0, 0):.2f}:d=2.0,"
+        "loudnorm=I=-14:TP=-2.0:LRA=7,aresample=44100"
+    )
+
+
+def ensure_builtin_bgm(kind: str) -> Path:
+    """무료 내장 BGM 3종 중 wave / lofi 를 ffmpeg 필터로 생성해 캐시한다."""
+    if kind not in ("wave", "lofi"):
+        raise TTSError(f"내장 BGM 종류가 아닙니다: {kind}")
+    out = config.BGM_DIR / f"{kind}.wav"
+    try:
+        if out.exists() and out.stat().st_size > 20000:
+            return out
+    except OSError:
+        pass
+    config.BGM_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = config.BGM_DIR / f"{kind}.tmp.wav"
+    seconds = float(config.BGM_BUILTIN_SECONDS)
+    if kind == "wave":
+        args = [
+            "-y", "-f", "lavfi", "-i",
+            f"anoisesrc=color=pink:amplitude=0.9:sample_rate={SAMPLE_RATE}:duration={seconds:.1f}",
+            "-af", _bgm_wave_filter(seconds), "-ar", str(SAMPLE_RATE), "-ac", "2",
+            "-c:a", "pcm_s16le", str(tmp),
+        ]
+    else:
+        # Am7 (A3 · C4 · E4 · G4 · C5) — 채널별로 살짝 다르게 흔드는 따뜻한 사인파 패드
+        left = ("0.16*sin(2*PI*220*t)+0.12*sin(2*PI*261.63*t)+0.10*sin(2*PI*329.63*t)"
+                "+0.08*sin(2*PI*392*t)+0.05*sin(2*PI*523.25*t)")
+        right = ("0.16*sin(2*PI*220*t+0.35)+0.12*sin(2*PI*261.63*t+0.5)+0.10*sin(2*PI*329.63*t+0.2)"
+                 "+0.08*sin(2*PI*392.0*t+0.6)+0.05*sin(2*PI*523.25*t+0.15)")
+        args = [
+            "-y", "-f", "lavfi", "-i",
+            f"aevalsrc='{left}|{right}':s={SAMPLE_RATE}:d={seconds:.1f}",
+            "-af", _bgm_lofi_filter(seconds), "-ar", str(SAMPLE_RATE), "-ac", "2",
+            "-c:a", "pcm_s16le", str(tmp),
+        ]
+    try:
+        run_ffmpeg(args, timeout=180)
+    except FFmpegRunError as exc:
+        raise TTSError(f"내장 BGM 생성 실패({kind}): {exc}") from exc
+    tmp.replace(out)
+    return out
 
 
 class TTSError(RuntimeError):
@@ -208,3 +276,13 @@ def probe_audio_duration(path: Path) -> float:
         return float(probe_media(path).get("duration") or 0.0)
     except Exception:  # noqa: BLE001
         return 0.0
+
+
+def bgm_mean_volume(path: Path) -> float | None:
+    """디버깅용 — ffmpeg volumedetect 평균 음량(dB)."""
+    try:
+        proc = run_ffmpeg(["-i", str(path), "-af", "volumedetect", "-f", "null", "-"], timeout=120)
+        m = re.search(r"mean_volume:\s*(-?[\d.]+)\s*dB", proc.stderr or "")
+        return float(m.group(1)) if m else None
+    except Exception:  # noqa: BLE001
+        return None

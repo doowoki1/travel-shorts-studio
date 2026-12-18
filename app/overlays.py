@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import math
 import random
+import re
 from pathlib import Path
+from typing import Any
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
@@ -248,6 +250,88 @@ def ensure_ad_badge(project_dir: Path, text: str = "광고") -> Path:
     img = img.resize((w, h), Image.LANCZOS)
     img.save(out)
     return out
+
+
+# --------------------------------------------------------------------------- #
+# 오프닝 후킹 타이틀 배너 (0.0~2.6초 · 화면 상단~중상단 세이프존)
+# --------------------------------------------------------------------------- #
+HOOK_BANNER_STYLES: dict[str, dict[str, Any]] = {
+    "curiosity": {"text": (255, 228, 70, 255), "border": (255, 214, 64, 245), "bg": (10, 14, 26, 216)},
+    "pov": {"text": (255, 255, 255, 255), "border": (91, 231, 255, 240), "bg": (8, 16, 30, 216)},
+    "number": {"text": (255, 228, 70, 255), "border": (255, 138, 91, 245), "bg": (18, 12, 22, 218)},
+    "emotion": {"text": (255, 255, 255, 255), "border": (255, 179, 199, 240), "bg": (18, 12, 24, 218)},
+    "twist": {"text": (255, 228, 70, 255), "border": (255, 92, 92, 245), "bg": (22, 10, 16, 222)},
+}
+
+
+def _hook_lines(text: str, font: ImageFont.FreeTypeFont, probe: ImageDraw.ImageDraw, max_w: int, scale: int) -> list[str]:
+    """한 줄에 안 들어가면 두 줄로 균형 있게 나눈다."""
+    bb = probe.textbbox((0, 0), text, font=font, stroke_width=4 * scale)
+    if (bb[2] - bb[0]) / scale <= max_w:
+        return [text]
+    spaces = [i for i, ch in enumerate(text) if ch == " "]
+    if spaces:
+        cut = min(spaces, key=lambda k: abs(k - len(text) / 2))
+        left, right = text[:cut].strip(), text[cut + 1:].strip()
+        if left and right:
+            return [left, right]
+    mid = (len(text) + 1) // 2
+    return [text[:mid].strip(), text[mid:].strip()]
+
+
+def ensure_hook_banner(project_dir: Path, text: str, style: str = "curiosity") -> dict[str, Any]:
+    """오프닝 훅 타이틀 배너 PNG(라운드 반투명 다크/포인트 박스 + 선명한 노란색/흰색 글씨).
+
+    반환값의 y 는 1080×1920 프레임에서 배너 상단 y 좌표(상단~중상단 세이프존, 250~380px).
+    """
+    text = re.sub(r"\s+", " ", (text or "").strip())[:config.HOOK_TITLE_MAX]
+    out = project_dir / "output" / "hook_banner.png"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    pal = HOOK_BANNER_STYLES.get(style) or HOOK_BANNER_STYLES["curiosity"]
+    s = 2  # 고해상도로 그린 뒤 축소 (둥근 모서리·글자 매끄럽게)
+    max_text_w = 900
+    probe = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    font_px = 76
+    font = load_font(font_px * s)
+    lines = [text] if text else []
+    for size in (88, 82, 76, 70, 64, 58):
+        f = load_font(size * s)
+        bb = probe.textbbox((0, 0), text, font=f, stroke_width=4 * s)
+        if (bb[2] - bb[0]) / s <= max_text_w:
+            font_px, font, lines = size, f, [text]
+            break
+    else:
+        font_px = 82
+        font = load_font(font_px * s)
+        lines = _hook_lines(text, font, probe, max_text_w, s) if text else []
+
+    pad_x, pad_y = 46, 30
+    line_h = int(font_px * s * 1.16)
+    widths = []
+    for ln in lines:
+        bb = probe.textbbox((0, 0), ln, font=font, stroke_width=4 * s)
+        widths.append(bb[2] - bb[0])
+    tw = max(widths) if widths else 0
+    bw = int(tw + pad_x * 2 * s)
+    bh = int(line_h * max(len(lines), 1) + pad_y * 2 * s - (len(lines) - 1) * font_px * s * 0.08)
+    layer = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    d.rounded_rectangle([0, 0, bw - 1, bh - 1], radius=34 * s, fill=pal["bg"],
+                        outline=pal["border"], width=5 * s)
+    # 안쪽 얇은 포인트 라인 (배너 깊이감)
+    d.rounded_rectangle([9 * s, 9 * s, bw - 9 * s, bh - 9 * s], radius=26 * s,
+                        outline=(255, 255, 255, 46), width=2 * s)
+    for i, ln in enumerate(lines):
+        bb = d.textbbox((0, 0), ln, font=font, stroke_width=4 * s)
+        lw, lh = bb[2] - bb[0], bb[3] - bb[1]
+        tx = (bw - lw) / 2 - bb[0]
+        ty = pad_y * s + i * line_h + (line_h - lh) / 2 - bb[1]
+        d.text((tx, ty), ln, font=font, fill=pal["text"], stroke_width=4 * s, stroke_fill=(0, 0, 0, 200))
+    img = layer.resize((max(bw // s, 1), max(bh // s, 1)), Image.LANCZOS)
+    img.save(out)
+    w, h = img.size
+    y = int(min(max(330 - h // 2, 250), 380))
+    return {"path": str(out), "width": w, "height": h, "y": y, "text": text, "style": style}
 
 
 # --------------------------------------------------------------------------- #

@@ -31,7 +31,31 @@ FPS = 30
 AUDIO_RATE = 44100
 SAMPLE_DURATION = 3.0          # 기본 컷 길이(초)
 MIN_CUT_DURATION, MAX_CUT_DURATION = 2.5, 3.5
+CUT_HARD_MIN, CUT_HARD_MAX = 1.2, 6.0   # 바이럴 템포(첫 컷 1.8초 등)까지 허용하는 절대 범위
 CROSSFADE = 0.35               # 클립 간 크로스페이드(초)
+
+# 바이럴 공식 기본값 (100만 뷰 여행·호텔 릴스/틱톡 분석 반영)
+DEFAULT_PACING = "viral_fast"          # 컷 리듬 프리셋 기본값
+DEFAULT_COLOR_GRADE = "none"           # 시네마틱 색감 기본값
+DEFAULT_HOOK_STYLE = "curiosity"       # 훅 스타일 기본값
+HOOK_TITLE_MAX = 15                    # 오프닝 훅 타이틀 최대 글자 수
+HOOK_BANNER_DURATION = 2.6             # 오프닝 훅 배너 노출 시간(0.0 ~ 2.6초)
+
+# 인스타 릴스 / 틱톡 UI 세이프존 (1080×1920 기준)
+SAFE_ZONE_BOTTOM = 320                 # 하단 캡션·계정 UI가 가리는 영역(px)
+SUBTITLE_MARGIN_V = 380                # 자막 MarginV — 세이프존 위(하단 360~400px 위치)
+AD_BADGE_Y = 96                        # 우측 상단 광고 배지 상단 여백 (상단 UI 회피)
+AD_BADGE_MARGIN_X = 44
+
+# 무료 내장 BGM (ffmpeg 합성 · 캐시)
+BGM_DIR = CACHE_DIR / "bgm"
+BGM_VOLUME_DB = -18.0                  # TTS 음성 위에 깔리는 BGM 기본 음량
+BGM_BUILTIN_SECONDS = 36.0             # 내장 BGM 1회 생성 길이(초) — 필요 시 루프 재생
+BGM_PRESETS: list[dict[str, str]] = [
+    {"id": "none", "label": "없음 (음성만)", "desc": "TTS 음성만 재생합니다."},
+    {"id": "wave", "label": "🌊 잔잔한 파도 앰비언트", "desc": "핑크노이즈 + 저역 LFO 파도 리듬 (무료 생성·캐시)"},
+    {"id": "lofi", "label": "🎹 몽환적 감성 패드 (Lo-fi)", "desc": "따뜻한 코드 사인파 패드 + 로우패스 (무료 생성·캐시)"},
+]
 
 # 설정 화면/저장에 쓰는 API 키 슬롯 (key -> 메타)
 API_KEY_FIELDS: dict[str, dict[str, str]] = {
@@ -77,6 +101,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "default_rate": 1.2,
     "remove_silence": True,
     "max_chars": 15,
+    "default_pacing": DEFAULT_PACING,
+    "default_color_grade": DEFAULT_COLOR_GRADE,
+    "default_bgm": "none",
 }
 
 _lock = threading.RLock()
@@ -140,7 +167,8 @@ def save_settings(patch: dict[str, Any]) -> dict[str, Any]:
                 if k in API_KEY_FIELDS and v is not None:
                     cur["api_keys"][k] = str(v).strip()
         for k in ("video_provider", "llm_provider", "tts_provider", "openai_model", "gemini_model",
-                  "veo_model", "default_voice", "default_rate", "remove_silence", "max_chars"):
+                  "veo_model", "default_voice", "default_rate", "remove_silence", "max_chars",
+                  "default_pacing", "default_color_grade", "default_bgm"):
             if k in patch and patch[k] is not None:
                 cur[k] = patch[k]
         DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -233,6 +261,10 @@ def public_settings() -> dict[str, Any]:
         "default_rate": s["default_rate"],
         "remove_silence": s["remove_silence"],
         "max_chars": s["max_chars"],
+        "default_pacing": s.get("default_pacing", DEFAULT_PACING),
+        "default_color_grade": s.get("default_color_grade", DEFAULT_COLOR_GRADE),
+        "default_bgm": s.get("default_bgm", "none"),
+        "bgm_presets": BGM_PRESETS,
         "keys": keys_public,
         "providers": providers,
         "voices": VOICES,

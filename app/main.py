@@ -16,7 +16,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, analyzer, composer, config, overlays, script_engine, store, tts_engine, video_adapters, video_engine
+from . import (__version__, analyzer, composer, config, overlays, script_engine, store, subtitles, tts_engine,
+               video_adapters, video_engine)
 from .ffmpeg_utils import FFmpegNotFoundError, find_ffmpeg, find_ffprobe
 
 config.PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -50,6 +51,11 @@ def project_public(project: dict[str, Any]) -> dict[str, Any]:
     t = p.get("tts") or {}
     t["audio_url"] = _media_url(pid, t.get("audio_file"))
     t["audio_preview_url"] = _media_url(pid, t.get("audio_preview"))
+    bgm = t.get("bgm") if isinstance(t.get("bgm"), dict) else {}
+    if bgm:
+        bgm["url"] = _media_url(pid, bgm.get("file")) if bgm.get("file") else None
+        bgm["preview_url"] = (f"/api/bgm/preview/{bgm.get('kind')}"
+                               if bgm.get("kind") in ("wave", "lofi") else (bgm.get("url") or None))
     if p.get("final"):
         p["final"]["url"] = _media_url(pid, p["final"].get("file"))
     p["urls"] = {
@@ -62,7 +68,22 @@ def project_public(project: dict[str, Any]) -> dict[str, Any]:
                                                  p.get("script", {}).get("hashtags") or []),
         "hashtags": " ".join(p.get("script", {}).get("hashtags") or []),
     }
+    p["texts"]["captions"] = _caption_texts(p.get("script", {}).get("captions") or {})
     return p
+
+
+def _caption_texts(captions: dict[str, Any]) -> dict[str, str]:
+    """플랫폼별 캡션 + 해시태그를 한 번에 복사할 수 있는 완성 문장으로 합친다."""
+    out: dict[str, str] = {}
+    if not isinstance(captions, dict):
+        return out
+    for key, val in captions.items():
+        if not isinstance(val, dict):
+            continue
+        cap = str(val.get("caption") or "").strip()
+        tags = " ".join(str(t) for t in (val.get("hashtags") or []) if str(t).strip())
+        out[key] = (cap + ("\n\n" + tags if tags else "")).strip()
+    return out
 
 
 def _load(pid: str) -> dict[str, Any]:
@@ -119,9 +140,26 @@ class SettingsPatch(BaseModel):
     clear_keys: list[str] | None = None
 
 
+def _settings_payload() -> dict[str, Any]:
+    out = config.public_settings()
+    out["hook_styles"] = script_engine.HOOK_STYLES
+    out["pacings"] = video_engine.PACINGS_LIST
+    out["color_grades"] = video_engine.COLOR_GRADES_LIST
+    out["viral"] = {
+        "hook_title_max": config.HOOK_TITLE_MAX,
+        "hook_banner_duration": config.HOOK_BANNER_DURATION,
+        "safe_zone_bottom": config.SAFE_ZONE_BOTTOM,
+        "subtitle_margin_v": config.SUBTITLE_MARGIN_V,
+        "ad_badge_y": config.AD_BADGE_Y,
+        "ad_badge_margin_x": config.AD_BADGE_MARGIN_X,
+        "bgm_volume_db": config.BGM_VOLUME_DB,
+    }
+    return out
+
+
 @app.get("/api/settings")
 async def get_settings():
-    return config.public_settings()
+    return _settings_payload()
 
 
 @app.put("/api/settings")
@@ -148,7 +186,7 @@ async def put_settings(patch: SettingsPatch):
     if clear:
         config.clear_api_keys(clear)
         config.save_settings({"api_keys": {c: "" for c in clear if c in config.API_KEY_FIELDS}})
-    return config.public_settings()
+    return _settings_payload()
 
 
 # --------------------------------------------------------------------------- #
@@ -314,6 +352,28 @@ class PhotosPatch(BaseModel):
     memo: str | None = None
 
 
+class VideoOptionsRequest(BaseModel):
+    pacing: str | None = None
+    color_grade: str | None = None
+
+
+@app.patch("/api/projects/{pid}/video/options")
+async def api_patch_video_options(pid: str, payload: VideoOptionsRequest):
+    """컷 리듬 프리셋(pacing) · 시네마틱 색감(color_grade) 저장."""
+    p = _load(pid)
+    v = p.setdefault("video", {})
+    if payload.pacing is not None:
+        if payload.pacing not in video_engine.PACINGS:
+            raise HTTPException(status_code=400, detail="알 수 없는 컷 리듬 프리셋입니다.")
+        v["pacing"] = payload.pacing
+    if payload.color_grade is not None:
+        if payload.color_grade not in video_engine.COLOR_GRADES:
+            raise HTTPException(status_code=400, detail="알 수 없는 색감 프리셋입니다.")
+        v["color_grade"] = payload.color_grade
+    store.save_project(p)
+    return {"project": project_public(p)}
+
+
 PHOTO_FIELDS = ("tag", "selected", "camera", "effect", "people", "excluded", "duration")
 
 
@@ -339,7 +399,7 @@ async def api_patch_photos(pid: str, payload: PhotosPatch):
         cur["selected"] = bool(cur.get("selected")) and not cur["excluded"]
         cur["order"] = idx
         try:
-            cur["duration"] = video_engine.clamp_duration(float(cur.get("duration", config.SAMPLE_DURATION)))
+            cur["duration"] = video_engine.clamp_photo_duration(float(cur.get("duration", config.SAMPLE_DURATION)))
         except (TypeError, ValueError):
             cur["duration"] = config.SAMPLE_DURATION
         ordered.append(cur)
@@ -385,13 +445,26 @@ def _generate_free_clips(project: dict[str, Any], project_dir: Path) -> dict[str
     photos = composer.selected_photos(project)
     if not photos:
         raise HTTPException(status_code=400, detail="선택된 사진이 없습니다.")
+    v = project.get("video") or {}
+    pacing = v.get("pacing") if v.get("pacing") in video_engine.PACINGS else config.DEFAULT_PACING
+    color_grade = v.get("color_grade") if v.get("color_grade") in video_engine.COLOR_GRADES else config.DEFAULT_COLOR_GRADE
+    n = len(photos)
+    lines = (project.get("script") or {}).get("lines") or []
+    rate = float((project.get("tts") or {}).get("rate") or 1.2)
+    custom = [float(ph.get("duration", config.SAMPLE_DURATION)) for ph in photos]
+    if lines:
+        est_audio = subtitles.estimate_audio_duration(lines, rate)
+    else:
+        base = video_engine.base_pattern(n, pacing)
+        est_audio = max(sum(base) - max(n - 1, 0) * config.CROSSFADE - 0.20, 1.0)
+    durs = video_engine.compute_durations(n, est_audio, pacing, custom)
     clips: list[dict[str, Any]] = []
     log: list[str] = []
     for i, ph in enumerate(photos):
         out = project_dir / "clips" / f"clip_{i + 1:02d}.mp4"
         try:
-            rec = video_engine.render_clip(project_dir, ph, out, duration=ph.get("duration", config.SAMPLE_DURATION),
-                                           index=i, log=log)
+            rec = video_engine.render_clip(project_dir, ph, out, duration=durs[i], index=i, log=log,
+                                           color_grade=color_grade)
         except FFmpegNotFoundError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
@@ -404,6 +477,8 @@ def _generate_free_clips(project: dict[str, Any], project_dir: Path) -> dict[str
         "clips": clips,
         "duration": round(max(total, 0), 3),
         "generated_at": store.now_iso(),
+        "pacing": pacing,
+        "color_grade": color_grade,
         "log": log,
     }
 
@@ -460,8 +535,84 @@ async def api_generate_video(pid: str, payload: VideoGenerateRequest | None = Bo
     if provider != "free":
         # 유료 클립은 길이가 달라질 수 있어 사진별 duration 은 저장하지 않음
         pass
-    p["video"] = res
+    old_video = p.get("video") or {}
+    new_video = dict(res)
+    new_video.setdefault("pacing", old_video.get("pacing", config.DEFAULT_PACING))
+    new_video.setdefault("color_grade", old_video.get("color_grade", config.DEFAULT_COLOR_GRADE))
+    p["video"] = new_video
     p["stage"] = "video"
+    store.save_project(p)
+    return {"project": project_public(p)}
+
+
+# --------------------------------------------------------------------------- #
+# BGM (무료 내장 앰비언트·Lo-fi 자동 생성 + 사용자 업로드)
+# --------------------------------------------------------------------------- #
+class BgmRequest(BaseModel):
+    kind: str
+    volume_db: float | None = None
+
+
+@app.get("/api/bgm/preview/{kind}")
+async def api_bgm_preview(kind: str):
+    if kind not in ("wave", "lofi"):
+        raise HTTPException(status_code=404, detail="내장 BGM 종류는 wave 또는 lofi 입니다.")
+    try:
+        path = await asyncio.to_thread(tts_engine.ensure_builtin_bgm, kind)
+    except tts_engine.TTSError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return FileResponse(path, media_type="audio/wav", filename=f"bgm_{kind}.wav")
+
+
+@app.patch("/api/projects/{pid}/bgm")
+async def api_patch_bgm(pid: str, payload: BgmRequest):
+    p = _load(pid)
+    kind = (payload.kind or "none").strip()
+    if kind not in ("none", "wave", "lofi", "custom"):
+        raise HTTPException(status_code=400, detail="알 수 없는 BGM 종류입니다.")
+    cur = p["tts"].get("bgm") if isinstance(p["tts"].get("bgm"), dict) else {}
+    file_rel = str(cur.get("file") or "")
+    if kind == "custom":
+        if not file_rel or not (store.project_dir(pid) / file_rel).exists():
+            raise HTTPException(status_code=400, detail="먼저 .mp3 또는 .wav BGM 파일을 업로드해 주세요.")
+    else:
+        file_rel = ""
+    vol = payload.volume_db if payload.volume_db is not None else cur.get("volume_db", config.BGM_VOLUME_DB)
+    try:
+        vol = float(min(max(float(vol), -40.0), -6.0))
+    except (TypeError, ValueError):
+        vol = config.BGM_VOLUME_DB
+    p["tts"]["bgm"] = {"kind": kind, "file": file_rel, "volume_db": vol}
+    store.save_project(p)
+    return {"project": project_public(p)}
+
+
+@app.post("/api/projects/{pid}/bgm/upload")
+async def api_upload_bgm(pid: str, file: UploadFile = File(...)):
+    p = _load(pid)
+    project_dir = store.project_dir(pid)
+    name = (file.filename or "bgm").lower()
+    ext = Path(name).suffix
+    if ext not in (".mp3", ".wav"):
+        raise HTTPException(status_code=400, detail="BGM 은 .mp3 또는 .wav 파일만 업로드할 수 있습니다.")
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="빈 파일입니다.")
+    if len(data) > 30 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="BGM 파일은 30MB 이하로 올려 주세요.")
+    audio_dir = project_dir / "audio"
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    for old in audio_dir.glob("bgm_user.*"):
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    dst = audio_dir / f"bgm_user{ext}"
+    dst.write_bytes(data)
+    rel = f"audio/bgm_user{ext}"
+    cur = p["tts"].get("bgm") if isinstance(p["tts"].get("bgm"), dict) else {}
+    p["tts"]["bgm"] = {"kind": "custom", "file": rel,
+                        "volume_db": float(cur.get("volume_db", config.BGM_VOLUME_DB))}
     store.save_project(p)
     return {"project": project_public(p)}
 
@@ -471,6 +622,7 @@ async def api_generate_video(pid: str, payload: VideoGenerateRequest | None = Bo
 # --------------------------------------------------------------------------- #
 class ScriptGenerateRequest(BaseModel):
     provider: str | None = None
+    hook_style: str | None = None
 
 
 class TtsPatch(BaseModel):
@@ -485,6 +637,9 @@ class ScriptUpdateRequest(BaseModel):
     lines: list[dict[str, Any]] | None = None
     hashtags: list[str] | None = None
     tts: TtsPatch | None = None
+    hook_title: str | None = None
+    hook_title_enabled: bool | None = None
+    hook_style: str | None = None
 
 
 def _norm_tts_patch(tts: dict[str, Any], patch: TtsPatch | None) -> None:
@@ -508,9 +663,15 @@ def _norm_tts_patch(tts: dict[str, Any], patch: TtsPatch | None) -> None:
 async def api_generate_script(pid: str, payload: ScriptGenerateRequest | None = Body(default=None)):
     p = _load(pid)
     settings = config.load_settings()
-    provider = ((payload.provider if payload else None) or (p.get("script") or {}).get("provider") or "free").strip()
+    prev = p.get("script") or {}
+    provider = ((payload.provider if payload else None) or prev.get("provider") or "free").strip()
+    hook_style = ((payload.hook_style if payload and payload.hook_style else None)
+                  or prev.get("hook_style") or config.DEFAULT_HOOK_STYLE)
+    if hook_style not in script_engine.HOOK_STYLE_IDS:
+        raise HTTPException(status_code=400, detail="알 수 없는 훅 스타일입니다.")
     try:
-        out = await script_engine.generate_script(provider, p.get("analysis") or {}, p.get("photos") or [], settings)
+        out = await script_engine.generate_script(provider, p.get("analysis") or {}, p.get("photos") or [],
+                                                  settings, hook_style=hook_style)
     except script_engine.ScriptError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     p["script"] = {
@@ -519,6 +680,10 @@ async def api_generate_script(pid: str, payload: ScriptGenerateRequest | None = 
         "hashtags": out.get("hashtags") or [],
         "generated": True,
         "generated_at": store.now_iso(),
+        "hook_style": out.get("hook_style", hook_style),
+        "hook_title": (out.get("hook_title") or "")[:config.HOOK_TITLE_MAX],
+        "hook_title_enabled": bool(prev.get("hook_title_enabled", True)),
+        "captions": out.get("captions") or {},
     }
     p["tts"]["stale"] = True
     if p["stage"] in ("analysis", "photos", "video"):
@@ -546,6 +711,14 @@ async def api_update_script(pid: str, payload: ScriptUpdateRequest):
             if t:
                 tags.append(t if t.startswith("#") else "#" + t.replace(" ", ""))
         p["script"]["hashtags"] = tags
+    if payload.hook_title is not None:
+        p["script"]["hook_title"] = script_engine.fit_hook_title(payload.hook_title)[:config.HOOK_TITLE_MAX]
+    if payload.hook_title_enabled is not None:
+        p["script"]["hook_title_enabled"] = bool(payload.hook_title_enabled)
+    if payload.hook_style is not None:
+        if payload.hook_style not in script_engine.HOOK_STYLE_IDS:
+            raise HTTPException(status_code=400, detail="알 수 없는 훅 스타일입니다.")
+        p["script"]["hook_style"] = payload.hook_style
     _norm_tts_patch(p["tts"], payload.tts)
     # 대본이 바뀌면 기존 음성은 오래된 상태
     tts = p["tts"]
@@ -566,11 +739,16 @@ async def api_generate_audio(pid: str, payload: TtsPatch | None = Body(default=N
     if not (p.get("script") or {}).get("lines"):
         # 대본이 없으면 무료 공식으로 먼저 생성
         try:
-            out = script_engine.generate_script_free(p.get("analysis") or {}, p.get("photos") or [])
+            prev_script = p.get("script") or {}
+            style = prev_script.get("hook_style") or config.DEFAULT_HOOK_STYLE
+            out = script_engine.generate_script_free(p.get("analysis") or {}, p.get("photos") or [], style)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=400, detail=f"먼저 대본을 생성해 주세요: {exc}") from exc
         p["script"] = {"provider": "free", "lines": out["lines"], "hashtags": out["hashtags"],
-                       "generated": True, "generated_at": store.now_iso()}
+                       "generated": True, "generated_at": store.now_iso(),
+                       "hook_style": out.get("hook_style", style), "hook_title": out.get("hook_title", ""),
+                       "hook_title_enabled": bool(prev_script.get("hook_title_enabled", True)),
+                       "captions": out.get("captions") or {}}
     try:
         res = await tts_engine.generate_voice_and_subtitles(p, project_dir, settings)
     except tts_engine.TTSError as exc:

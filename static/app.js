@@ -15,6 +15,31 @@
   const TYPE_LABELS = { hook: '① 훅', body: '② 본문', cta: '③ CTA' };
   const STAGE_LABELS = Object.fromEntries(STAGES.map((s) => [s.id, s.label]));
 
+  // 서버 /api/settings 가 내려주기 전에 쓰는 기본값 (바이럴 공식 프리셋)
+  const DEFAULT_HOOK_STYLES = [
+    { id: 'curiosity', label: '호기심 갭', icon: '🤫', desc: '지역·숙소명을 숨겨 끝까지 보게 만듭니다', examples: ['한국 맞나 싶은 오션뷰 숙소'] },
+    { id: 'pov', label: 'POV 시점', icon: '👀', desc: '보는 사람을 그 순간에 데려다 놓는 1인칭 시점 훅', examples: ['POV: 문 열자마자 바다가 펼쳐질 때'] },
+    { id: 'number', label: '숫자·가성비', icon: '💰', desc: '가격·숫자로 이득을 직관적으로 보여 줍니다', examples: ['1박 이 가격에 인피니티풀까지?'] },
+    { id: 'emotion', label: '공감·감성', icon: '🌊', desc: '휴식·힐링 감정을 건드려 저장과 공유를 부릅니다', examples: ['아무 생각 없이 물멍하고 싶은 날'] },
+    { id: 'twist', label: '반전·주의', icon: '⚠️', desc: "'예약 전 꼭 알아야 할 점'으로 시선을 붙잡습니다", examples: ['이 숙소 예약 전 꼭 알아야 할 점'] },
+  ];
+  const DEFAULT_PACINGS = [
+    { id: 'viral_fast', label: '🔥 바이럴 빠른 템포', desc: '첫 2컷 1.8초 → 중간 2.3초 → 마지막 2.5초 (추천 기본값)' },
+    { id: 'vlog_calm', label: '🌿 감성 브이로그 템포', desc: '2.8~3.2초 균일한 여유로운 컷' },
+    { id: 'custom', label: '✍️ 직접 설정 (컷별 길이)', desc: '사진 카드에서 정한 컷 길이(2.5~3.5초)를 그대로 사용' },
+  ];
+  const DEFAULT_GRADES = [
+    { id: 'none', label: '기본(원본)', desc: '색감 보정 없음' },
+    { id: 'sunset', label: '🌅 따뜻한 선셋', desc: '따뜻한 골든아워 톤 — 노을·바다 사진에 잘 어울려요' },
+    { id: 'ocean', label: '🌊 청량 오션', desc: '맑고 시원한 블루 톤 — 수영장·오션뷰에 잘 어울려요' },
+    { id: 'film', label: '🎞️ 필름 무드', desc: '살짝 낮은 채도 + 비네팅으로 영화 같은 분위기' },
+  ];
+  const DEFAULT_BGM_PRESETS = [
+    { id: 'none', label: '없음 (음성만)', desc: 'TTS 음성만 재생합니다.' },
+    { id: 'wave', label: '🌊 잔잔한 파도 앰비언트', desc: '핑크노이즈 + 저역 LFO 파도 리듬 (무료 생성·캐시)' },
+    { id: 'lofi', label: '🎹 몽환적 감성 패드 (Lo-fi)', desc: '따뜻한 코드 사인파 패드 + 로우패스 (무료 생성·캐시)' },
+  ];
+
   const state = {
     health: null,
     settings: null,
@@ -26,6 +51,7 @@
     videoProvider: 'free',
     scriptProvider: 'free',
     finalOpts: { burn: true, ad: true },
+    safeZonePreview: localStorage.getItem('tss_safezone') === '1',
     dragId: null,
     photoSaveTimer: null,
     scriptSaveTimer: null,
@@ -317,6 +343,36 @@
     `;
   }
 
+  // ================================================================ 공용: 컷 리듬 · 시네마틱 색감 선택
+  function visualStyleBar() {
+    const p = state.project;
+    const v = (p && p.video) || {};
+    const pacings = (state.settings && state.settings.pacings) || DEFAULT_PACINGS;
+    const grades = (state.settings && state.settings.color_grades) || DEFAULT_GRADES;
+    const pacing = pacings.some((x) => x.id === v.pacing) ? v.pacing : 'viral_fast';
+    const grade = grades.some((x) => x.id === v.color_grade) ? v.color_grade : 'none';
+    const pm = pacings.find((x) => x.id === pacing) || {};
+    const gm = grades.find((x) => x.id === grade) || {};
+    return `<section class="card style-card">
+      <div class="style-row">
+        <div class="style-group">
+          <span class="field-label" style="margin:0 0 6px">⏱️ 컷 리듬 프리셋</span>
+          <div class="pills">
+            ${pacings.map((x) => `<button class="pill ${pacing === x.id ? 'active' : ''}" data-action="pick-pacing" data-pacing="${x.id}" title="${esc(x.desc)}">${esc(x.label)}</button>`).join('')}
+          </div>
+          <p class="hint tiny" style="margin:6px 0 0">${esc(pm.desc || '')}</p>
+        </div>
+        <div class="style-group">
+          <span class="field-label" style="margin:0 0 6px">🎨 시네마틱 색감 보정</span>
+          <div class="pills">
+            ${grades.map((x) => `<button class="pill ${grade === x.id ? 'active' : ''}" data-action="pick-grade" data-grade="${x.id}" title="${esc(x.desc)}">${esc(x.label)}</button>`).join('')}
+          </div>
+          <p class="hint tiny" style="margin:6px 0 0">${esc(gm.desc || '')}</p>
+        </div>
+      </div>
+    </section>`;
+  }
+
   // ================================================================ STEP 2: 사진방
   function viewPhotos() {
     const p = state.project;
@@ -356,6 +412,8 @@
       </div>
     </div>
 
+    ${visualStyleBar()}
+
     ${photos.length ? `<div class="photo-grid">${photos.map((ph, i) => photoCard(ph, i, photos.length)).join('')}</div>` : `
       <div class="card"><div class="empty-state"><div class="es-ico">📸</div><div class="es-title">사진이 없습니다</div>분석실에서 URL 분석 또는 사진 업로드를 해 주세요.</div></div>`}
 
@@ -372,6 +430,8 @@
   function photoCard(ph, idx, total) {
     const sel = ph.selected && !ph.excluded;
     const dur = Number(ph.duration) || 3.0;
+    const pacing = (state.project.video && state.project.video.pacing) || 'viral_fast';
+    const customPacing = pacing === 'custom';
     return `<article class="photo-card ${sel ? 'selected' : ''} ${ph.excluded ? 'excluded' : ''}" data-id="${ph.id}" draggable="true">
       <div class="pc-media">
         <img src="${ph.url}" alt="${esc(ph.name)}" loading="lazy">
@@ -387,7 +447,7 @@
       <div class="pc-body">
         <div class="pc-row">
           <label>분류<select class="input" data-field="tag">${TAGS.map((t) => `<option ${ph.tag === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
-          <label>컷 길이<select class="input" data-field="duration">${[2.5, 3.0, 3.5].map((d) => `<option value="${d}" ${Math.abs(dur - d) < 0.01 ? 'selected' : ''}>${d.toFixed(1)}초</option>`).join('')}</select></label>
+          <label>컷 길이<select class="input" data-field="duration" ${customPacing ? '' : 'disabled title="컷 리듬 프리셋(바이럴/브이로그)을 쓰면 음성 길이에 맞춰 자동 계산돼요. 직접 바꾸려면 [직접 설정] 프리셋을 고르세요"'}>${[2.5, 3.0, 3.5].map((d) => `<option value="${d}" ${Math.abs(dur - d) < 0.01 ? 'selected' : ''}>${d.toFixed(1)}초</option>`).join('')}</select></label>
         </div>
         <div class="pc-row">
           <label>카메라 무빙<select class="input" data-field="camera">${Object.entries(CAMERAS).map(([k, v]) => `<option value="${k}" ${ph.camera === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
@@ -415,9 +475,11 @@
       <div>
         <div class="stage-kicker">STEP 3 · 영상실</div>
         <h1>🎞️ 사진을 세로형 영상 클립으로</h1>
-        <p>각 사진을 2.5~3.5초 · 9:16(1080×1920) 세로형 Ken Burns 무빙 클립으로 만듭니다. 크로스페이드와 효과 필터가 들어가요.</p>
+        <p>각 사진을 9:16(1080×1920) 세로형 Ken Burns 무빙 클립으로 만듭니다. 크로스페이드·효과 필터·시네마틱 색감이 들어가요.</p>
       </div>
     </div>
+
+    ${visualStyleBar()}
 
     <section class="card">
       <div class="card-head">
@@ -487,12 +549,22 @@
     const cues = t.cues || [];
     const rate = Number(t.rate) || 1.2;
     const maxChars = Number(t.max_chars) || 15;
+    const hookStyles = (state.settings && state.settings.hook_styles) || DEFAULT_HOOK_STYLES;
+    const hookStyle = hookStyles.some((h) => h.id === s.hook_style) ? s.hook_style : 'curiosity';
+    const hookMeta = hookStyles.find((h) => h.id === hookStyle) || hookStyles[0] || {};
+    const hookTitle = s.hook_title || '';
+    const hookEnabled = s.hook_title_enabled !== false;
+    const captions = s.captions || {};
+    const captionTexts = (p.texts && p.texts.captions) || {};
+    const platforms = [
+      ['instagram', '인스타그램 릴스', '📸'], ['tiktok', '틱톡', '🎵'], ['shorts', '유튜브 쇼츠', '▶️'],
+    ];
     return `
     <div class="stage-head">
       <div>
         <div class="stage-kicker">STEP 4 · 대본실</div>
         <h1>🎙️ 대본 · 한국어 TTS · 한 줄 자막</h1>
-        <p>백코치 3단계 공식(① 호기심 훅 → ② 물·객실·특징 소구점 → ③ 저장·댓글 CTA)으로 대본을 만들고, 자유롭게 고친 뒤 음성과 자막을 입힙니다.</p>
+        <p>훅 스타일 5종을 고르면 오프닝 타이틀·3단계 대본·CTA·플랫폼 캡션이 새로 생성됩니다. 문장은 자유롭게 고친 뒤 음성과 자막을 입혀요.</p>
       </div>
     </div>
 
@@ -516,7 +588,29 @@
         </div>
         <div class="banner info" style="margin-bottom:12px">
           <span>🧭</span>
-          <div><b>백코치 3단계 공식</b> · ① 지역·숙소명을 숨긴 호기심 훅 → ② 물·객실·시그니처 소구점 → ③ 저장·댓글 유도 CTA. 문장은 자유롭게 고칠 수 있어요.</div>
+          <div><b>백코치 3단계 공식</b> · ① 지역·숙소명을 숨긴 훅 → ② 물·객실·시그니처 소구점 → ③ 저장·댓글 유도 CTA. 훅 스타일을 누르면 그 스타일에 맞춰 대본이 새로 생성돼요.</div>
+        </div>
+
+        <div class="hook-panel">
+          <div class="hook-panel-head">
+            <b>🔥 바이럴 훅 스타일</b>
+            <span class="hint tiny" style="margin:0">선택한 스타일로 오프닝 타이틀·3단계 대본·댓글/저장 CTA가 새로 생성됩니다</span>
+          </div>
+          <div class="pills hook-pills">
+            ${hookStyles.map((h) => `<button class="pill ${hookStyle === h.id ? 'active' : ''}" data-action="pick-hook-style" data-style="${h.id}" title="${esc(h.desc || '')}">${h.icon || ''} ${esc(h.label)}</button>`).join('')}
+          </div>
+          <p class="hint tiny" style="margin:6px 0 0">${esc(hookMeta.desc || '')}${(hookMeta.examples && hookMeta.examples.length) ? ` · 예: “${esc(hookMeta.examples[0])}”` : ''}</p>
+          <div class="hook-title-row">
+            <div class="hook-title-head">
+              <label class="field-label" for="hook-title-input" style="margin:0">오프닝 타이틀 배너 <span class="hint tiny" style="display:inline">(0.0~2.6초 · 상단 세이프존 · 15자 이내)</span></label>
+              <span id="hook-title-count" class="hook-count">${hookTitle.length}/15</span>
+            </div>
+            <input id="hook-title-input" class="input" type="text" maxlength="15" value="${esc(hookTitle)}" placeholder="예) 한국 맞나 싶은 오션뷰 숙소">
+            <label class="check-row" style="margin-top:8px">
+              <input id="hook-title-enabled" type="checkbox" ${hookEnabled ? 'checked' : ''}>
+              <span>오프닝 타이틀 배너 켜기 <span class="hint tiny" style="display:block;margin:0">끄면 최종 영상에 훅 배너가 빠집니다 (기본 켜짐)</span></span>
+            </label>
+          </div>
         </div>
 
         <div class="lines-editor" id="lines-editor">
@@ -541,6 +635,20 @@
         <div class="hashtag-row">
           <label class="field-label" style="margin:0;white-space:nowrap" for="hashtags-input">#️⃣ 해시태그</label>
           <input id="hashtags-input" class="input" type="text" value="${esc((s.hashtags || []).join(' '))}" placeholder="#여수여행 #숙소추천 ...">
+        </div>
+
+        <div class="captions-box">
+          <div class="field-label" style="margin-top:16px">📱 플랫폼별 업로드 캡션 <span class="hint tiny" style="display:inline;font-weight:600">— 핵심 해시태그 6~8개 포함 · 원클릭 복사</span></div>
+          ${platforms.some(([k]) => captions[k]) ? `<div class="caption-grid">${platforms.map(([k, label, ico]) => {
+            const c = captions[k];
+            if (!c) return '';
+            const full = captionTexts[k] || ((c.caption || '') + '\n\n' + (c.hashtags || []).join(' ')).trim();
+            return `<div class="caption-card">
+              <div class="caption-head"><b>${ico} ${esc(label)}</b><button class="btn sm" data-action="copy-caption" data-platform="${k}">📋 캡션 복사</button></div>
+              <div class="caption-text">${esc(c.caption || '')}</div>
+              <div class="caption-tags">${(c.hashtags || []).map((tg) => `<span class="htag">${esc(tg)}</span>`).join('')}</div>
+            </div>`;
+          }).join('')}</div>` : `<p class="hint">대본을 생성하면 인스타그램 릴스·틱톡·유튜브 쇼츠용 캡션과 해시태그가 함께 만들어져요.</p>`}
         </div>
       </section>
 
@@ -612,6 +720,22 @@
   }
 
   // ================================================================ STEP 5: 완성본실
+  function safeZoneOverlay() {
+    // 릴스/틱톡 앱 UI가 영상을 가리는 위치를 반투명 가이드로 보여 준다 (1080×1920 기준 비율)
+    return `<div class="sz-overlay" aria-hidden="true">
+      <div class="sz-top"><span>상단 UI 영역</span></div>
+      <div class="sz-guide sz-guide-top"><span>안전 여백</span></div>
+      <div class="sz-right">
+        <div class="sz-icon">❤️<small>좋아요</small></div>
+        <div class="sz-icon">💬<small>댓글</small></div>
+        <div class="sz-icon">📤<small>공유</small></div>
+        <div class="sz-icon">⋯</div>
+      </div>
+      <div class="sz-guide sz-guide-sub"><span>자막 세이프라인 (하단 380px)</span></div>
+      <div class="sz-bottom"><span>하단 캡션·계정 UI 세이프존 (약 320px)</span></div>
+    </div>`;
+  }
+
   function viewFinal() {
     const p = state.project;
     const f = p.final || null;
@@ -623,23 +747,33 @@
     const cues = t.cues || [];
     const ready = Boolean(t.audio_file);
     const ttsOk = ready && !t.stale;
+    const bgm = (t.bgm && typeof t.bgm === 'object') ? t.bgm : { kind: 'none' };
+    const bgmPresets = (state.settings && state.settings.bgm_presets) || DEFAULT_BGM_PRESETS;
+    const bgmKind = bgm.kind || 'none';
+    const bgmPreview = bgm.preview_url || (bgmKind === 'wave' || bgmKind === 'lofi' ? `/api/bgm/preview/${bgmKind}` : null);
     const chk = (ok, label) => `<li class="${ok ? 'ok' : ''}"><span class="mk">${ok ? '✓' : ''}</span>${label}</li>`;
     return `
     <div class="stage-head">
       <div>
         <div class="stage-kicker">STEP 5 · 완성본실</div>
         <h1>🎬 최종 영상 합성</h1>
-        <p>클립 연결 + TTS 음성 합성 + 한 줄 자막 번인 + 우측 상단 <b>광고</b> 표시 → 1080×1920 H.264 MP4</p>
+        <p>클립 연결 + TTS 음성 + BGM + 오프닝 훅 배너 + 한 줄 자막 번인 + 우측 상단 <b>광고</b> 표시 → 1080×1920 H.264 MP4</p>
       </div>
     </div>
 
     <div class="final-layout">
-      <div class="phone-frame">
-        <div class="phone-notch"></div>
-        <div class="phone-screen">
-          ${f && f.url
-            ? `<video src="${f.url}" controls playsinline preload="metadata"></video>`
-            : `<div class="phone-empty"><div><div class="big-ico">📱</div><div style="font-weight:800;color:#dbe7f0">완성본 미리보기</div><div style="font-size:12.5px;margin-top:4px">[최종 영상 합성]을 누르면 여기에 9:16 세로 영상이 나타나요.</div></div></div>`}
+      <div class="phone-col">
+        <div class="sz-toolbar">
+          <button class="btn sm sz-toggle ${state.safeZonePreview ? 'active' : ''}" data-action="toggle-safezone" ${f && f.url ? '' : 'disabled'}
+            title="릴스/틱톡 앱의 좋아요·댓글·하단 캡션 UI가 영상을 가리는 위치를 미리보기">📱 릴스/틱톡 UI 세이프존 미리보기 ${state.safeZonePreview ? 'ON' : 'OFF'}</button>
+        </div>
+        <div class="phone-frame">
+          <div class="phone-notch"></div>
+          <div class="phone-screen">
+            ${f && f.url
+              ? `<video src="${f.url}" controls playsinline preload="metadata"></video>${state.safeZonePreview ? safeZoneOverlay() : ''}`
+              : `<div class="phone-empty"><div><div class="big-ico">📱</div><div style="font-weight:800;color:#dbe7f0">완성본 미리보기</div><div style="font-size:12.5px;margin-top:4px">[최종 영상 합성]을 누르면 여기에 9:16 세로 영상이 나타나요.</div></div></div>`}
+          </div>
         </div>
       </div>
 
@@ -653,10 +787,25 @@
           </div>
           <div class="compose-options">
             <label class="opt-card"><input type="checkbox" id="opt-subs" ${state.finalOpts.burn ? 'checked' : ''}>
-              <div><b>한 줄 자막 번인</b><span>굵은 흰 글씨 + 검은 테두리 + 반투명 박스 (한 줄 14~16자 내외)</span></div></label>
+              <div><b>한 줄 자막 번인</b><span>굵은 흰 글씨 + 검은 테두리 + 반투명 박스 — 하단 UI 세이프존 위(MarginV 380)에 배치</span></div></label>
             <label class="opt-card"><input type="checkbox" id="opt-ad" ${state.finalOpts.ad ? 'checked' : ''}>
-              <div><b>우측 상단 <code>광고</code> 표시</b><span>대가성 표시 자동 삽입 — 반투명 둥근 배지</span></div></label>
+              <div><b>우측 상단 <code>광고</code> 표시</b><span>대가성 표시 자동 삽입 — 상단 UI를 피한 안전 여백(x=W-w-44, y=96)</span></div></label>
           </div>
+
+          <div class="bgm-box">
+            <div class="field-label" style="margin:0">🎵 배경음악 (BGM) <span class="hint tiny" style="display:inline;font-weight:600">— 음성 위에 자동 -18dB 믹싱 + 끝부분 페이드아웃</span></div>
+            <div class="pills" style="margin-top:8px">
+              ${bgmPresets.map((x) => `<button class="pill ${bgmKind === x.id ? 'active' : ''}" data-action="pick-bgm" data-bgm="${x.id}" title="${esc(x.desc)}">${esc(x.label)}</button>`).join('')}
+              ${bgmKind === 'custom' ? '<span class="pill active">🎵 내 BGM</span>' : ''}
+            </div>
+            <div class="btn-row" style="margin-top:8px">
+              <button class="btn sm" data-action="pick-bgm-file">📁 내 BGM 업로드 (.mp3 / .wav)</button>
+              <span class="hint tiny" style="margin:0">${bgmKind === 'custom' && bgm.file ? esc(bgm.file) : '무료 내장 BGM은 ffmpeg로 자동 생성·캐시됩니다'}</span>
+              <input type="file" id="bgm-file-input" accept=".mp3,.wav,audio/mpeg,audio/wav" hidden>
+            </div>
+            ${bgmPreview ? `<audio class="bgm-preview" controls preload="none" src="${bgmPreview}"></audio>` : ''}
+          </div>
+
           ${ready ? '' : '<div class="banner warn"><span>⚠️</span><div>대본실에서 <b>[음성·자막 생성]</b>을 먼저 실행해 주세요.</div></div>'}
           <button class="btn primary big" style="width:100%" data-action="compose-final" ${ready ? '' : 'disabled'}>${f && f.url ? '🔄 다시 합성하기' : '🎬 최종 영상 합성'}</button>
 
@@ -682,6 +831,7 @@
             <div class="stat"><div class="k">코덱</div><div class="v">${esc(String(f.video_codec || 'h264').toUpperCase())} · ${esc(String(f.audio_codec || 'aac').toUpperCase())}</div></div>
             <div class="stat"><div class="k">파일 크기</div><div class="v">${(Number(f.size || 0) / 1024 / 1024).toFixed(1)}MB</div></div>
           </div>
+          <p class="hint tiny" style="margin:-4px 0 10px">적용된 바이럴 옵션 · 컷 리듬 <b>${esc((((state.settings && state.settings.pacings) || DEFAULT_PACINGS).find((x) => x.id === f.pacing) || {}).label || f.pacing || '-')}</b> · 색감 <b>${esc((((state.settings && state.settings.color_grades) || DEFAULT_GRADES).find((x) => x.id === f.color_grade) || {}).label || f.color_grade || '-')}</b> · 오프닝 훅 배너 <b>${f.hook_banner ? 'ON' : 'OFF'}${f.hook_title ? ' (' + esc(f.hook_title) + ')' : ''}</b> · BGM <b>${esc(f.bgm_kind && f.bgm_kind !== 'none' ? (bgmPresets.find((x) => x.id === f.bgm_kind) || {}).label || f.bgm_kind : '없음')}</b>${f.bgm_kind && f.bgm_kind !== 'none' ? ' · ' + Number(f.bgm_volume_db || -18) + 'dB' : ''}</p>
           <div class="btn-row">
             <a class="btn primary big" href="${p.urls.download_final}" download>⬇ MP4 다운로드</a>
             <button class="btn" data-action="copy-script">📋 대본 복사</button>
@@ -1042,12 +1192,16 @@
     if (!p) return;
     try {
       const t = p.tts || {};
+      const sc = p.script || {};
       const r = await api(`/api/projects/${p.id}/script/update`, {
         method: 'POST',
         json: {
-          lines: p.script.lines || [],
-          hashtags: parseHashtags(($('#hashtags-input') && $('#hashtags-input').value) ?? (p.script.hashtags || []).join(' ')),
+          lines: sc.lines || [],
+          hashtags: parseHashtags(($('#hashtags-input') && $('#hashtags-input').value) ?? (sc.hashtags || []).join(' ')),
           tts: { voice: t.voice, rate: t.rate, remove_silence: t.remove_silence, max_chars: t.max_chars, provider: t.provider },
+          hook_title: sc.hook_title || '',
+          hook_title_enabled: sc.hook_title_enabled !== false,
+          hook_style: sc.hook_style || 'curiosity',
         },
       });
       updateProject(r.project);
@@ -1067,13 +1221,71 @@
     const provider = state.scriptProvider || 'free';
     const info = state.settings.providers.llm[provider];
     if (info && !info.available) { toast('이 대본 엔진은 API 키가 필요해요. 설정에서 키를 입력해 주세요.', 'warn'); return; }
-    await withBusy(provider === 'free' ? '백코치 공식으로 대본을 쓰고 있어요…' : 'LLM이 대본을 쓰고 있어요…', async () => {
+    const hookStyle = (p.script && p.script.hook_style) || 'curiosity';
+    await withBusy(provider === 'free' ? '선택한 훅 스타일로 대본을 쓰고 있어요…' : 'LLM이 대본을 쓰고 있어요…', async () => {
       try {
-        const r = await api(`/api/projects/${p.id}/script/generate`, { method: 'POST', json: { provider } });
+        const r = await api(`/api/projects/${p.id}/script/generate`, { method: 'POST', json: { provider, hook_style: hookStyle } });
         updateProject(r.project);
         toast(`✍️ 대본 ${(r.project.script.lines || []).length}줄을 생성했어요.`, 'success');
       } catch (e) { toast(e.message, 'error', 6000); }
     });
+    render();
+  }
+
+  async function pickHookStyle(style) {
+    const p = state.project;
+    if (!p) return;
+    const provider = state.scriptProvider || (p.script && p.script.provider) || 'free';
+    const info = state.settings && state.settings.providers && state.settings.providers.llm && state.settings.providers.llm[provider];
+    if (info && !info.available) { toast('이 대본 엔진은 API 키가 필요해요. 설정에서 키를 입력해 주세요.', 'warn'); return; }
+    await saveScriptNow(true);
+    await withBusy('선택한 훅 스타일로 오프닝 타이틀·3단계 대본·캡션을 다시 쓰고 있어요…', async () => {
+      try {
+        const r = await api(`/api/projects/${p.id}/script/generate`, { method: 'POST', json: { provider, hook_style: style } });
+        updateProject(r.project);
+        const meta = (((state.settings && state.settings.hook_styles) || DEFAULT_HOOK_STYLES).find((h) => h.id === style) || {});
+        toast(`🔥 ${meta.label || style} 훅으로 새로 만들었어요 · 타이틀: “${r.project.script.hook_title}”`, 'success', 5200);
+      } catch (e) { toast(e.message, 'error', 6000); }
+    });
+    render();
+  }
+
+  async function patchVideoOptions(patch, msg) {
+    const p = state.project;
+    if (!p) return;
+    try {
+      const r = await api(`/api/projects/${p.id}/video/options`, { method: 'PATCH', json: patch });
+      updateProject(r.project);
+      if (msg) toast(msg, 'success');
+    } catch (e) { toast(e.message, 'error'); }
+    render();
+  }
+
+  async function pickBgm(kind) {
+    const p = state.project;
+    if (!p) return;
+    try {
+      const r = await api(`/api/projects/${p.id}/bgm`, { method: 'PATCH', json: { kind } });
+      updateProject(r.project);
+      const preset = (((state.settings && state.settings.bgm_presets) || DEFAULT_BGM_PRESETS).find((x) => x.id === kind) || {});
+      toast(kind === 'none' ? '🔇 BGM 없음 (음성만)' : `🎵 BGM: ${preset.label || kind} — 합성할 때 자동 -18dB로 믹싱돼요`, 'success');
+    } catch (e) { toast(e.message, 'error'); }
+    render();
+  }
+
+  async function uploadBgmFile(file) {
+    const p = state.project;
+    if (!p || !file) return;
+    if (!/\.(mp3|wav)$/i.test(file.name)) { toast('BGM 은 .mp3 또는 .wav 파일만 업로드할 수 있어요.', 'warn'); return; }
+    showBusy('BGM 파일을 업로드하고 있어요…');
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const r = await api(`/api/projects/${p.id}/bgm/upload`, { method: 'POST', form: fd });
+      updateProject(r.project);
+      toast('🎵 내 BGM이 업로드되었어요. 합성할 때 -18dB로 믹싱됩니다.', 'success');
+    } catch (e) { toast(e.message, 'error', 6000); }
+    finally { hideBusy(); }
     render();
   }
 
@@ -1304,6 +1516,28 @@
       }
       case 'generate-audio': generateAudio(); return;
       case 'compose-final': composeFinal(); return;
+      case 'pick-pacing': patchVideoOptions({ pacing: el.dataset.pacing }, '⏱️ 컷 리듬 프리셋을 바꿨어요. 다시 생성·합성하면 적용돼요.'); return;
+      case 'pick-grade': patchVideoOptions({ color_grade: el.dataset.grade }, '🎨 색감 프리셋을 바꿨어요. 다시 생성·합성하면 적용돼요.'); return;
+      case 'pick-hook-style': pickHookStyle(el.dataset.style); return;
+      case 'copy-caption': {
+        const k = el.dataset.platform;
+        const txt = (state.project.texts && state.project.texts.captions && state.project.texts.captions[k]) || '';
+        const label = { instagram: '인스타그램 릴스', tiktok: '틱톡', shorts: '유튜브 쇼츠' }[k] || k;
+        copyText(txt, `📋 ${label} 캡션이 복사되었습니다.`);
+        return;
+      }
+      case 'toggle-safezone': {
+        state.safeZonePreview = !state.safeZonePreview;
+        localStorage.setItem('tss_safezone', state.safeZonePreview ? '1' : '0');
+        render();
+        return;
+      }
+      case 'pick-bgm': pickBgm(el.dataset.bgm); return;
+      case 'pick-bgm-file': {
+        const fi = $('#bgm-file-input');
+        if (fi) fi.click();
+        return;
+      }
       case 'clear-key': {
         const key = el.dataset.key;
         const d = state.settingsDraft;
@@ -1328,6 +1562,22 @@
     if (el.id === 'file-input') {
       await handleFiles(el.files);
       el.value = '';
+      return;
+    }
+    if (el.id === 'bgm-file-input') {
+      await uploadBgmFile(el.files && el.files[0]);
+      el.value = '';
+      return;
+    }
+    if (el.id === 'hook-title-enabled') {
+      state.project.script.hook_title_enabled = el.checked;
+      await saveScriptNow(true);
+      toast(el.checked ? '🔥 오프닝 훅 배너를 켰어요.' : '오프닝 훅 배너를 껐어요.', 'info', 2600);
+      return;
+    }
+    if (el.id === 'hook-title-input') {
+      state.project.script.hook_title = el.value.slice(0, 15);
+      await saveScriptNow(true);
       return;
     }
     if (el.id === 'project-title') {
@@ -1453,6 +1703,15 @@
     }
     if (el.id === 'hashtags-input') {
       state.project.script.hashtags = parseHashtags(el.value);
+      return;
+    }
+    if (el.id === 'hook-title-input') {
+      if (state.project) {
+        state.project.script.hook_title = el.value.slice(0, 15);
+        const cnt = $('#hook-title-count');
+        if (cnt) cnt.textContent = `${el.value.slice(0, 15).length}/15`;
+        scheduleScriptSave();
+      }
       return;
     }
     if (el.classList.contains('line-text')) {

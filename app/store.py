@@ -54,6 +54,33 @@ def default_tts_settings() -> dict[str, Any]:
         "srt_file": "",
         "ass_file": "",
         "line_times": [],
+        "bgm": {"kind": str(s.get("default_bgm") or "none"), "file": "", "volume_db": config.BGM_VOLUME_DB},
+    }
+
+
+def default_video_settings() -> dict[str, Any]:
+    s = config.load_settings()
+    return {
+        "provider": "free",
+        "clips": [],
+        "duration": 0.0,
+        "generated_at": "",
+        "pacing": str(s.get("default_pacing") or config.DEFAULT_PACING),
+        "color_grade": str(s.get("default_color_grade") or config.DEFAULT_COLOR_GRADE),
+    }
+
+
+def default_script_settings() -> dict[str, Any]:
+    return {
+        "provider": "free",
+        "lines": [],
+        "hashtags": [],
+        "generated": False,
+        "generated_at": "",
+        "hook_style": config.DEFAULT_HOOK_STYLE,
+        "hook_title": "",
+        "hook_title_enabled": True,
+        "captions": {},
     }
 
 
@@ -79,8 +106,8 @@ def new_project(title: str | None = None) -> dict[str, Any]:
             "warnings": [],
         },
         "photos": [],
-        "video": {"provider": "free", "clips": [], "duration": 0.0, "generated_at": ""},
-        "script": {"provider": "free", "lines": [], "hashtags": [], "generated": False, "generated_at": ""},
+        "video": default_video_settings(),
+        "script": default_script_settings(),
         "tts": default_tts_settings(),
         "final": None,
     }
@@ -116,8 +143,8 @@ def load_project(pid: str) -> dict[str, Any] | None:
             return None
         # 새 필드 기본값 보정 (구버전 프로젝트 호환)
         base = {
-            "video": {"provider": "free", "clips": [], "duration": 0.0, "generated_at": ""},
-            "script": {"provider": "free", "lines": [], "hashtags": [], "generated": False, "generated_at": ""},
+            "video": default_video_settings(),
+            "script": default_script_settings(),
             "tts": default_tts_settings(),
         }
         for k, v in base.items():
@@ -125,7 +152,23 @@ def load_project(pid: str) -> dict[str, Any] | None:
                 data[k] = v
             else:
                 for kk, vv in v.items():
-                    data[k].setdefault(kk, vv)
+                    if kk == "bgm":
+                        cur = data[k].get("bgm")
+                        if not isinstance(cur, dict):
+                            data[k]["bgm"] = dict(vv)
+                        else:
+                            for bk, bv in vv.items():
+                                cur.setdefault(bk, bv)
+                            cur["kind"] = str(cur.get("kind") or "none")
+                            cur["file"] = str(cur.get("file") or "")
+                            try:
+                                cur["volume_db"] = float(cur.get("volume_db", config.BGM_VOLUME_DB))
+                            except (TypeError, ValueError):
+                                cur["volume_db"] = config.BGM_VOLUME_DB
+                    elif kk == "captions" and not isinstance(data[k].get(kk), dict):
+                        data[k][kk] = {}
+                    else:
+                        data[k].setdefault(kk, vv)
         return data
 
 

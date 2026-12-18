@@ -23,12 +23,133 @@ EFFECTS: dict[str, str] = {
     "sparkle": "반짝임",
 }
 
+# 100만 뷰 쇼츠 분석 반영 — 컷 리듬 프리셋 (pattern interrupt용 빠른 첫 컷)
+PACINGS: dict[str, dict[str, str]] = {
+    "viral_fast": {
+        "id": "viral_fast",
+        "label": "🔥 바이럴 빠른 템포",
+        "desc": "첫 2컷 1.8초 → 중간 2.3초 → 마지막 2.5초 (추천 기본값)",
+    },
+    "vlog_calm": {
+        "id": "vlog_calm",
+        "label": "🌿 감성 브이로그 템포",
+        "desc": "2.8~3.2초 균일한 여유로운 컷",
+    },
+    "custom": {
+        "id": "custom",
+        "label": "✍️ 직접 설정 (컷별 길이)",
+        "desc": "사진 카드에서 정한 컷 길이(2.5~3.5초)를 그대로 사용",
+    },
+}
+PACINGS_LIST: list[dict[str, str]] = [PACINGS[k] for k in ("viral_fast", "vlog_calm", "custom")]
+
+# 시네마틱 색감 보정 프리셋 (ffmpeg eq · colorbalance · vignette)
+COLOR_GRADES: dict[str, dict[str, str]] = {
+    "none": {"id": "none", "label": "기본(원본)", "desc": "색감 보정 없음", "filter": ""},
+    "sunset": {
+        "id": "sunset",
+        "label": "🌅 따뜻한 선셋",
+        "desc": "따뜻한 골든아워 톤 — 노을·바다 사진에 잘 어울려요",
+        "filter": ("eq=saturation=1.12:contrast=1.05:brightness=0.02:gamma_r=1.06:gamma_b=0.94,"
+                   "colorbalance=rs=0.08:gs=0.02:bs=-0.06:rm=0.06:bm=-0.05"),
+    },
+    "ocean": {
+        "id": "ocean",
+        "label": "🌊 청량 오션",
+        "desc": "맑고 시원한 블루 톤 — 수영장·오션뷰에 잘 어울려요",
+        "filter": ("eq=saturation=1.15:contrast=1.04:brightness=0.01:gamma_b=1.05,"
+                   "colorbalance=rs=-0.05:gs=0.02:bs=0.10:rm=-0.04:bm=0.07"),
+    },
+    "film": {
+        "id": "film",
+        "label": "🎞️ 필름 무드",
+        "desc": "살짝 낮은 채도 + 비네팅으로 영화 같은 분위기",
+        "filter": ("eq=saturation=0.86:contrast=1.10:brightness=0.015:gamma=0.98,"
+                   "colorbalance=rs=0.05:gs=0.01:bs=-0.04:rm=0.03:bm=-0.02,vignette=PI/5"),
+    },
+}
+COLOR_GRADES_LIST: list[dict[str, str]] = [
+    {k: v[k] for k in ("id", "label", "desc")} for v in COLOR_GRADES.values()
+]
+
 # Ken Burns 계산용 고해상도 작업 캔버스 (1080x1920의 2배)
 WORK_W, WORK_H = config.VIDEO_W * 2, config.VIDEO_H * 2
 
 
 def clamp_duration(d: float) -> float:
+    """렌더링 가능한 절대 컷 길이 범위(바이럴 템포 1.8초 포함)로 제한한다."""
+    return float(min(max(float(d or config.SAMPLE_DURATION), config.CUT_HARD_MIN), config.CUT_HARD_MAX))
+
+
+def clamp_photo_duration(d: float) -> float:
+    """사진 카드에서 직접 고르는 컷 길이 범위(2.5~3.5초)."""
     return float(min(max(float(d or config.SAMPLE_DURATION), config.MIN_CUT_DURATION), config.MAX_CUT_DURATION))
+
+
+def base_pattern(n: int, pacing: str | None = None) -> list[float]:
+    """음성 길이와 무관한 기본 컷 길이 패턴."""
+    pacing = pacing if pacing in PACINGS else config.DEFAULT_PACING
+    if n <= 0:
+        return []
+    if pacing == "vlog_calm":
+        return [3.0] * n
+    if n == 1:
+        return [2.5]
+    if n == 2:
+        return [1.8, 2.5]
+    return [1.8, 1.8] + [2.3] * (n - 3) + [2.5]
+
+
+def compute_durations(n: int, audio_dur: float, pacing: str | None = None,
+                      custom_durs: list[float] | None = None) -> list[float]:
+    """음성 길이에 맞춰 컷별 길이를 계산한다.
+
+    - viral_fast: 첫 2컷 1.8초 고정, 마지막 2.5초 고정, 중간 컷을 2.3초 기준으로 음성 길이에 맞게 조정
+    - vlog_calm: 2.8~3.2초 균일
+    - custom: 사진 카드에서 정한 컷별 길이 그대로
+    """
+    pacing = pacing if pacing in PACINGS else config.DEFAULT_PACING
+    if n <= 0:
+        return []
+    if pacing == "custom" and custom_durs:
+        durs = [round(clamp_photo_duration(float(d or config.SAMPLE_DURATION)), 3) for d in custom_durs[:n]]
+        while len(durs) < n:
+            durs.append(round(clamp_photo_duration(config.SAMPLE_DURATION), 3))
+        return durs
+    x = config.CROSSFADE
+    target = max(float(audio_dur or 0.0) + 0.20, 1.0)
+    need = target + (n - 1) * x          # 클립 길이 합계 목표 (크로스페이드 보정)
+    if pacing == "vlog_calm":
+        d = min(max(need / n, 2.8), 3.2)
+        return [round(d, 3)] * n
+    # viral_fast
+    if n == 1:
+        return [round(min(max(need, config.CUT_HARD_MIN), config.CUT_HARD_MAX), 3)]
+    durs = list(base_pattern(n, "viral_fast"))
+    free = list(range(2, n - 1)) if n > 3 else []
+    if free:
+        add = (need - sum(durs)) / len(free)
+        for i in free:
+            durs[i] = min(max(durs[i] + add, 1.5), config.CUT_HARD_MAX)
+    rem = need - sum(durs)
+    for _ in range(6):
+        if abs(rem) < 0.02:
+            break
+        idxs = [i for i in range(n)
+                if (durs[i] < config.CUT_HARD_MAX if rem > 0 else durs[i] > config.CUT_HARD_MIN)]
+        if not idxs:
+            break
+        share = rem / len(idxs)
+        for i in idxs:
+            nd = min(max(durs[i] + share, config.CUT_HARD_MIN), config.CUT_HARD_MAX)
+            rem -= (nd - durs[i])
+            durs[i] = nd
+    return [round(d, 3) for d in durs]
+
+
+def grade_filter(color_grade: str | None) -> str:
+    g = COLOR_GRADES.get(color_grade or "none") or COLOR_GRADES["none"]
+    return g.get("filter", "")
 
 
 def _prepare_base_image(src: Path, dst: Path, people: bool) -> Path:
@@ -98,12 +219,15 @@ def _sparkle_inputs(rng: random.Random) -> list[dict[str, Any]]:
 
 
 def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, duration: float | None = None,
-                index: int = 0, log: list[str] | None = None) -> dict[str, Any]:
-    """사진 1장을 Ken Burns 무빙 클립 MP4 로 렌더링한다."""
+                index: int = 0, log: list[str] | None = None, color_grade: str | None = None) -> dict[str, Any]:
+    """사진 1장을 Ken Burns 무빙(+시네마틱 색감) 클립 MP4 로 렌더링한다."""
     dur = clamp_duration(duration if duration is not None else photo.get("duration", config.SAMPLE_DURATION))
     frames = max(2, int(round(dur * config.FPS)))
     camera = photo.get("camera") if photo.get("camera") in CAMERA_MOVES else "zoom_in"
     effect = photo.get("effect") if photo.get("effect") in EFFECTS else "none"
+    grade_id = color_grade if color_grade in COLOR_GRADES else "none"
+    grade = grade_filter(grade_id)
+    grade_chain = f"{grade}," if grade else ""
     people = bool(photo.get("people"))
     reverse = (index % 2 == 1)  # 좌우패닝 방향을 컷마다 번갈아
 
@@ -131,7 +255,7 @@ def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, durati
             f"[1:v]format=rgba,colorchannelmixer=aa=0.95[fg1];"
             f"[2:v]format=rgba,colorchannelmixer=aa=0.55[fg2];"
             f"[kb][fg1]overlay=x='-34+22*sin(t*0.7)':y='-26-t*20':format=auto[k1];"
-            f"[k1][fg2]overlay=x='22-26*sin(t*0.5)':y='-74-t*13':format=auto,format=yuv420p[vout]"
+            f"[k1][fg2]overlay=x='22-26*sin(t*0.5)':y='-74-t*13':format=auto,{grade_chain}format=yuv420p[vout]"
         )
     elif effect == "sparkle":
         rng = random.Random(int(hashlib.md5(f"{photo.get('id', '')}-{index}".encode()).hexdigest()[:8], 16))
@@ -151,10 +275,10 @@ def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, durati
                 f":enable='lt(mod(t+{sp['off']},{sp['period']}),{sp['on']})':format=auto[{nxt}];"
             )
             prev = nxt
-        parts.append(f"[{prev}]format=yuv420p[vout]")
+        parts.append(f"[{prev}]{grade_chain}format=yuv420p[vout]")
         fc = "".join(parts)
     else:
-        fc = f"[0:v]{kb},format=yuv420p[vout]"
+        fc = f"[0:v]{kb},{grade_chain}format=yuv420p[vout]"
 
     args = ["-y", *inputs, "-filter_complex", fc, "-map", "[vout]", "-frames:v", str(frames),
             "-r", str(config.FPS), "-c:v", "libx264", "-preset", "fast", "-crf", "19",
@@ -165,7 +289,7 @@ def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, durati
         if log is not None:
             log.append(f"clip render failed ({photo.get('id')}); retry with plain zoom")
         # 효과 필터 실패 시 기본 엔진으로 한 번 더 시도 (안정성)
-        fc_plain = f"[0:v]{kb},format=yuv420p[vout]"
+        fc_plain = f"[0:v]{kb},{grade_chain}format=yuv420p[vout]"
         args = ["-y", "-i", str(base_png), "-filter_complex", fc_plain, "-map", "[vout]", "-frames:v", str(frames),
                 "-r", str(config.FPS), "-c:v", "libx264", "-preset", "fast", "-crf", "19",
                 "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an", str(out_path)]
@@ -184,6 +308,7 @@ def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, durati
         "camera": camera,
         "effect": effect,
         "people": people,
+        "color_grade": grade_id,
         "provider": "free",
     }
 

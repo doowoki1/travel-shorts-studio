@@ -133,6 +133,9 @@ def _ass_escape(text: str) -> str:
 
 def write_ass(cues: list[dict[str, Any]], path: Path, max_chars: int = 15) -> Path:
     size = subtitle_font_size(max_chars) + 2
+    # 인스타 릴스 / 틱톡 하단 캡션·계정 UI(하단 ~320px)에 가리지 않도록
+    # 자막 MarginV 를 세이프존 위(하단 360~400px 위치)로 올린다.
+    mv = int(config.SUBTITLE_MARGIN_V)
     header = f"""[Script Info]
 Title: AI 여행 쇼츠 스튜디오 자막
 ScriptType: v4.00+
@@ -144,8 +147,8 @@ YCbCr Matrix: TV.709
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Box,Noto Sans CJK KR,{size},&H66000000,&H66000000,&H66000000,&H66000000,-1,0,0,0,100,100,0,0,3,16,0,2,40,40,430,1
-Style: Text,Noto Sans CJK KR,{size},&H00FFFFFF,&H00FFFFFF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,5,2,2,40,40,430,1
+Style: Box,Noto Sans CJK KR,{size},&H66000000,&H66000000,&H66000000,&H66000000,-1,0,0,0,100,100,0,0,3,16,0,2,40,40,{mv},1
+Style: Text,Noto Sans CJK KR,{size},&H00FFFFFF,&H00FFFFFF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,5,2,2,40,40,{mv},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -165,6 +168,6 @@ def cue_duration(cues: list[dict[str, Any]]) -> float:
 
 
 def estimate_audio_duration(lines: list[dict[str, Any]], rate: float = 1.2) -> float:
-    """대략적인 예상 길이(초). 글자당 약 0.18초 / 속도배율."""
+    """대략적인 예상 길이(초). 한국어 Edge-TTS 실측 기준 — 공백 제외 글자당 약 0.14초 / 속도배율 + 줄당 0.28초."""
     chars = sum(visible_len(ln.get("text", "")) for ln in lines)
-    return max(1.0, chars * 0.19 / max(rate, 0.5) + len(lines) * 0.35)
+    return max(1.0, chars * 0.14 / max(rate, 0.5) + len(lines) * 0.28 + 0.4)
