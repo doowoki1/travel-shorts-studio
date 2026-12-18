@@ -55,7 +55,7 @@
 ## 🚀 설치 & 실행
 
 ### 준비물
-- **Python 3.10 이상** (Windows: python.org 설치 시 "Add python.exe to PATH" 체크)
+- **Python 3.10 이상** — Windows는 Python이 설치돼 있지 않아도 `run.bat`이 폴더 내부 `.python\`에 포터블 Python 3.12를 자동으로 구성합니다. (python.org 설치 시에는 "Add python.exe to PATH" 체크)
 - **인터넷 연결** — Edge-TTS 음성 합성과 선택적 API 호출에 필요(영상 렌더링 자체는 오프라인 가능)
 - **ffmpeg** — 따로 설치하지 않아도 됩니다. 아래 순서로 자동 탐색합니다.
   1. 환경변수 `TSS_FFMPEG`
@@ -65,7 +65,14 @@
   > `ffprobe` 가 없으면 `ffmpeg -i` 출력을 파싱해 미디어 정보를 대신 읽습니다.
 
 ### Windows — 원클릭
-`run.bat` 더블클릭. (가상환경 생성 → 패키지 설치 → 서버 실행 → 브라우저 자동 열림)
+`run.bat` 더블클릭. **Python이 설치돼 있지 않아도 `run.bat`을 더블클릭하면 폴더 내부 `.python\`에 포터블 Python을 자동 구성해 실행됩니다.**
+
+실행 순서는 이렇습니다.
+1. 폴더 안에 `.python\python.exe`가 이미 있으면 그대로 사용(포터블 모드)
+2. 시스템 `python` 또는 `py -3`(3.10 이상)가 있으면 `.venv` 가상환경을 만들어 사용
+3. 둘 다 없으면 `.python\` 폴더에 Python 3.12 embeddable을 내려받아 압축 해제 → `python312._pth`의 `import site` 활성화 → `get-pip.py`로 pip 설치 후 진행
+
+그다음 pip 업그레이드 → `requirements.txt` 패키지 설치 → 서버 실행(2초 뒤 브라우저 자동 열림) 순으로 진행됩니다. 처음 한 번만 내려받고, 다음 실행부터는 바로 시작됩니다.
 
 ### Mac / Linux — 원클릭
 ```bash
@@ -183,7 +190,7 @@ fonts/              ASS 자막 번인용 폰트 복사본
 - **"Edge-TTS 합성 실패"** → 인터넷 연결을 확인하세요(edge-tts는 Microsoft 음성 서비스에 접속). 잠시 후 다시 시도해도 됩니다.
 - **자막 글자가 네모(□)로 보여요** → `assets/fonts/NotoSansKR-Bold.otf` 파일이 있는지 확인하세요. (없으면 OS 기본 한글 폰트로 대체 시도)
 - **최종 합성이 느려요** → 1080×1920 30fps x264 인코딩이라 7컷 기준 대략 30~50초 걸립니다(4코어 기준).
-- **Windows에서 `python` 이 없대요** → python.org 설치 시 "Add python.exe to PATH" 를 체크하거나 `py -3` 가 설치돼 있어야 합니다(`run.bat` 은 자동으로 `py -3` 를 시도합니다).
+- **Windows에서 `python` 이 없대요** → 이제 `run.bat` 이 알아서 폴더 내부 `.python\`에 포터블 Python 3.12를 내려받아 구성합니다. 자동 설치가 실패하면 인터넷 연결(python.org · bootstrap.pypa.io 접속 가능 여부)을 확인하거나 python.org 설치 시 "Add python.exe to PATH" 를 체크해 주세요. `.python` 폴더를 지우면 다음 실행 때 다시 설치됩니다.
 - **저장된 데이터 초기화** → 앱 종료 후 `data/` 폴더를 지우면 됩니다(프로젝트·설정 모두 초기화).
 
 ---
