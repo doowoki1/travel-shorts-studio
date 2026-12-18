@@ -93,6 +93,44 @@ def ensure_builtin_bgm(kind: str) -> Path:
     return out
 
 
+def ensure_whoosh_sfx() -> Path:
+    """v1.3.0 컷 전환 효과음 — 아주 은은한 0.25초 부드러운 우쉬(Soft Whoosh)를 ffmpeg 필터로 합성해 캐시한다.
+
+    결과: data/cache/sfx/whoosh.wav (44100Hz stereo, 16-bit).
+    mixer(composer)에서 컷이 바뀔 때마다 -22dB로 낮춰 음성과 겹치지 않게 믹싱한다.
+    """
+    out = config.SFX_DIR / "whoosh.wav"
+    try:
+        if out.exists() and out.stat().st_size > 4000:
+            return out
+    except OSError:
+        pass
+    config.SFX_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = config.SFX_DIR / "whoosh.tmp.wav"
+    seconds = float(config.WHOOSH_DURATION)
+    peak = round(seconds * 0.60, 3)          # 상승 0.15초 → 하강 0.10초 (부드럽게 쓸고 지나가는 느낌)
+    tail = max(round(seconds - peak, 3), 0.02)
+    af = (
+        "highpass=f=220,lowpass=f=2600,"
+        f"afade=t=in:st=0:d={peak:.3f}:curve=qsin,"
+        f"afade=t=out:st={peak:.3f}:d={tail:.3f}:curve=qsin,"
+        "aecho=0.7:0.5:42:0.22,"
+        "aformat=channel_layouts=stereo,volume=20dB,alimiter=limit=0.89:level=false"
+    )
+    args = [
+        "-y", "-f", "lavfi", "-i",
+        f"anoisesrc=color=pink:amplitude=0.75:sample_rate={SAMPLE_RATE}:duration={seconds:.3f}",
+        "-af", af, "-ar", str(SAMPLE_RATE), "-ac", "2", "-t", f"{seconds:.3f}",
+        "-c:a", "pcm_s16le", str(tmp),
+    ]
+    try:
+        run_ffmpeg(args, timeout=120)
+    except FFmpegRunError as exc:
+        raise TTSError(f"우쉬 효과음 생성 실패: {exc}") from exc
+    tmp.replace(out)
+    return out
+
+
 class TTSError(RuntimeError):
     pass
 

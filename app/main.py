@@ -842,6 +842,8 @@ class ComposeRequest(BaseModel):
     burn_subtitles: bool = True
     show_ad: bool = True
     show_hint_tags: bool = True
+    show_progress: bool = True
+    show_whoosh: bool = True
 
 
 @app.post("/api/projects/{pid}/final/compose")
@@ -852,7 +854,8 @@ async def api_compose(pid: str, payload: ComposeRequest | None = Body(default=No
     try:
         meta = await asyncio.to_thread(composer.compose_final, p, project_dir,
                                        burn_subtitles=opts.burn_subtitles, show_ad=opts.show_ad,
-                                       show_hint_tags=opts.show_hint_tags)
+                                       show_hint_tags=opts.show_hint_tags,
+                                       show_progress=opts.show_progress, show_whoosh=opts.show_whoosh)
     except composer.ComposeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except FFmpegNotFoundError as exc:

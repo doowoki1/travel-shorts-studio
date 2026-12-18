@@ -9,8 +9,8 @@
     { id: 'script', n: 4, icon: '🎙️', label: '대본실', desc: '대본 · 음성 · 자막' },
     { id: 'final', n: 5, icon: '🎬', label: '완성본실', desc: '최종 합성 · 다운로드' },
   ];
-  const CAMERAS = { zoom_in: '줌인', zoom_out: '줌아웃', pan_lr: '좌우패닝', drone_up: '드론상승' };
-  const EFFECTS = { none: '기본', mist: '온천 김/안개', sparkle: '반짝임' };
+  const CAMERAS = { zoom_in: '줌인', zoom_out: '줌아웃', pan_lr: '좌우패닝', drone_up: '드론상승', handheld_walk: '핸드헬드 워크' };
+  const EFFECTS = { none: '기본', mist: '온천 김/안개', sparkle: '반짝임', glow: '글로우/햇살 빛번짐' };
   const TAGS = ['물', '객실', '시그니처', '기타'];
   // v1.2.0 컷 장면 태그 · 컷별 영상 엔진 · 동영상 클립 업로드
   const SCENE_TYPES = ['야외 수영장', '실내 온수풀', '객실/침실', '오션뷰/전망', '자쿠지/스파', '테라스/조식', '외관/야경', '기타'];
@@ -62,7 +62,7 @@
     settingsDraft: null,
     videoProvider: 'free',
     scriptProvider: 'free',
-    finalOpts: { burn: true, ad: true, hint: true },
+    finalOpts: { burn: true, ad: true, hint: true, progress: true, whoosh: true },
     safeZonePreview: localStorage.getItem('tss_safezone') === '1',
     dragId: null,
     photoSaveTimer: null,
@@ -288,14 +288,7 @@
       </div>
     </div>
 
-    <div class="sample-banner">
-      <div class="sample-copy">
-        <div class="sample-kicker">ONE-CLICK DEMO</div>
-        <div class="sample-title">✨ 샘플 여수 오션뷰 풀빌라로 바로 테스트</div>
-        <p class="sample-desc">사진 8장이 추천 공식(물 3 → 객실 2 → 시그니처 2)에 맞춰 준비되어 있어요. 클릭 한 번으로 분석 → 사진 → 영상 → 대본 → 완성본 흐름을 체험해 보세요.</p>
-      </div>
-      <button class="btn coral big" data-action="sample">샘플 여수 오션뷰 풀빌라로 바로 테스트 →</button>
-    </div>
+    <div class="formula-guide"><span>💡</span><span>추천 공식: <b>물·수영장 3장 → 객실 2장 → 시그니처(뷰·조식·외관) 2장</b> (총 7~9컷)</span></div>
 
     ${a.blocked ? `<div class="banner error"><span>🚫</span><div><b>URL 자동 수집이 막혔어요.</b><br>${esc(a.message || '')}</div></div>` : ''}
     ${(!a.blocked && a.message && photos.length) ? `<div class="banner success"><span>✅</span><div>${esc(a.message)}</div></div>` : ''}
@@ -416,6 +409,8 @@
         <p>드래그하거나 순서 번호로 정렬하고, 체크박스로 7~9컷을 고르세요. 각 사진에 <b>장면 태그</b>와 <b>컷 한 줄 메모</b>(예: “고래 타일 실내 온수풀”)를 적으면 대본·자막·포인트 태그가 바로 그 화면을 정확히 설명해요. 동영상 클립은 세로 크롭·배속으로 그대로 합류합니다.</p>
       </div>
     </div>
+
+    <div class="formula-guide"><span>💡</span><span>추천 공식: <b>물·수영장 3장 → 객실 2장 → 시그니처(뷰·조식·외관) 2장</b> (총 7~9컷)</span></div>
 
     <div class="photos-toolbar">
       <div>
@@ -834,7 +829,7 @@
       <div>
         <div class="stage-kicker">STEP 5 · 완성본실</div>
         <h1>🎬 최종 영상 합성</h1>
-        <p>클립 연결 + TTS 음성 + BGM + 오프닝 훅 배너 + 한 줄 자막 번인 + 우측 상단 <b>광고</b> 표시 → 1080×1920 H.264 MP4</p>
+        <p>클립 연결 + TTS 음성 + BGM + 오프닝 훅 배너 + 한 줄 자막 번인 + 우측 상단 <b>광고</b> 표시 + 상단 <b>코랄 진행 바</b> + 컷 전환 <b>우쉬 효과음</b> → 1080×1920 H.264 MP4</p>
       </div>
     </div>
 
@@ -869,6 +864,10 @@
               <div><b>우측 상단 <code>광고</code> 표시</b><span>대가성 표시 자동 삽입 — 상단 UI를 피한 안전 여백(x=W-w-44, y=96)</span></div></label>
             <label class="opt-card"><input type="checkbox" id="opt-hint" ${state.finalOpts.hint ? 'checked' : ''}>
               <div><b>📍 컷 포인트 태그</b><span>사진방에서 적은 컷 한 줄 메모를 각 컷이 보이는 동안 좌상단 미니 배지(예: ● 실내 온수풀)로 표시</span></div></label>
+            <label class="opt-card"><input type="checkbox" id="opt-progress" ${state.finalOpts.progress ? 'checked' : ''}>
+              <div><b>상단 진행 바 (Progress Bar)</b><span>화면 맨 위(y=0, 높이 6px)에 영상 진행률만큼 차오르는 코랄색 프로그레스 바 — 100만 뷰 릴스 스타일</span></div></label>
+            <label class="opt-card"><input type="checkbox" id="opt-whoosh" ${state.finalOpts.whoosh ? 'checked' : ''}>
+              <div><b>컷 전환 효과음 (Soft Whoosh)</b><span>컷이 바뀔 때마다 0.25초 부드러운 우쉬음을 음성과 겹치지 않게 낮은 볼륨(-22dB)으로 믹싱</span></div></label>
           </div>
 
           <div class="bgm-box">
@@ -910,7 +909,7 @@
             <div class="stat"><div class="k">코덱</div><div class="v">${esc(String(f.video_codec || 'h264').toUpperCase())} · ${esc(String(f.audio_codec || 'aac').toUpperCase())}</div></div>
             <div class="stat"><div class="k">파일 크기</div><div class="v">${(Number(f.size || 0) / 1024 / 1024).toFixed(1)}MB</div></div>
           </div>
-          <p class="hint tiny" style="margin:-4px 0 10px">적용된 옵션 · 화면-자막 <b>${f.sync ? '1:1 동기화' : '기본 배분'}</b>${(f.transitions && f.transitions.length) ? ` · 전환 <b>${esc(f.transitions.join(' → '))}</b>` : ''} · 컷 포인트 태그 <b>${f.show_hint_tags ? 'ON' : 'OFF'}</b> · 컷 리듬 <b>${esc((((state.settings && state.settings.pacings) || DEFAULT_PACINGS).find((x) => x.id === f.pacing) || {}).label || f.pacing || '-')}</b> · 색감 <b>${esc((((state.settings && state.settings.color_grades) || DEFAULT_GRADES).find((x) => x.id === f.color_grade) || {}).label || f.color_grade || '-')}</b> · 오프닝 훅 배너 <b>${f.hook_banner ? 'ON' : 'OFF'}${f.hook_title ? ' (' + esc(f.hook_title) + ')' : ''}</b> · BGM <b>${esc(f.bgm_kind && f.bgm_kind !== 'none' ? (bgmPresets.find((x) => x.id === f.bgm_kind) || {}).label || f.bgm_kind : '없음')}</b>${f.bgm_kind && f.bgm_kind !== 'none' ? ' · ' + Number(f.bgm_volume_db || -18) + 'dB' : ''}</p>
+          <p class="hint tiny" style="margin:-4px 0 10px">적용된 옵션 · 화면-자막 <b>${f.sync ? '1:1 동기화' : '기본 배분'}</b>${(f.transitions && f.transitions.length) ? ` · 전환 <b>${esc(f.transitions.join(' → '))}</b>` : ''} · 컷 포인트 태그 <b>${f.show_hint_tags ? 'ON' : 'OFF'}</b> · 상단 진행 바 <b>${f.show_progress ? 'ON' : 'OFF'}</b> · 전환 효과음 <b>${f.sfx_whoosh ? 'ON' : 'OFF'}</b> · 컷 리듬 <b>${esc((((state.settings && state.settings.pacings) || DEFAULT_PACINGS).find((x) => x.id === f.pacing) || {}).label || f.pacing || '-')}</b> · 색감 <b>${esc((((state.settings && state.settings.color_grades) || DEFAULT_GRADES).find((x) => x.id === f.color_grade) || {}).label || f.color_grade || '-')}</b> · 오프닝 훅 배너 <b>${f.hook_banner ? 'ON' : 'OFF'}${f.hook_title ? ' (' + esc(f.hook_title) + ')' : ''}</b> · BGM <b>${esc(f.bgm_kind && f.bgm_kind !== 'none' ? (bgmPresets.find((x) => x.id === f.bgm_kind) || {}).label || f.bgm_kind : '없음')}</b>${f.bgm_kind && f.bgm_kind !== 'none' ? ' · ' + Number(f.bgm_volume_db || -18) + 'dB' : ''}</p>
           <div class="btn-row">
             <a class="btn primary big" href="${p.urls.download_final}" download>⬇ MP4 다운로드</a>
             <button class="btn" data-action="copy-script">📋 대본 복사</button>
@@ -949,12 +948,13 @@
           <h2>🗂️ 완성 보관함 <span class="count-pill">${items.length}</span></h2>
           <div class="btn-row">
             <button class="btn primary sm" data-action="archive-new">＋ 새 프로젝트</button>
+            <button class="btn ghost sm" data-action="sample" title="샘플 여수 오션뷰 풀빌라로 전체 흐름 체험">✨ 샘플 데모</button>
             <button class="close-btn" data-action="close-modal" title="닫기">✕</button>
           </div>
         </div>
         <div class="modal-body">
           ${items.length ? `<div class="archive-grid">${items.map(archiveCard).join('')}</div>`
-            : `<div class="empty-state"><div class="es-ico">🗂️</div><div class="es-title">아직 보관된 프로젝트가 없어요</div>분석실에서 샘플로 시작해 보세요.</div>`}
+            : `<div class="empty-state"><div class="es-ico">🗂️</div><div class="es-title">아직 보관된 프로젝트가 없어요</div>‘＋ 새 프로젝트’로 빈 분석실에서 시작하거나 ‘✨ 샘플 데모’로 전체 흐름을 체험해 보세요.</div>`}
         </div>
       </div>
     </div>`;
@@ -1056,8 +1056,9 @@
             ${keyRow('gemini')}
             <div class="grid-3">
               <div><label class="field-label">OpenAI 모델</label><input class="input" data-setting-field="openai_model" value="${esc(d.openai_model || '')}"></div>
-              <div><label class="field-label">Gemini 모델</label><input class="input" data-setting-field="gemini_model" value="${esc(d.gemini_model || '')}"></div>
+              <div><label class="field-label">Gemini 모델</label><input class="input" data-setting-field="gemini_model" value="${esc(d.gemini_model || '')}" placeholder="gemini-3.5-flash-lite"></div>
             </div>
+            <p class="hint tiny" style="margin:6px 0 0">기본 <b>gemini-3.5-flash-lite</b> — 신규 Google AI Studio 키에서 구 모델(gemini-2.5-flash 등)이 HTTP 404를 내면 <b>gemini-3.5-flash-lite → gemini-2.5-flash → gemini-2.0-flash</b> 순서로 자동 폴백 재시도합니다.</p>
           </div>
 
           <div class="settings-section">
@@ -1115,6 +1116,7 @@
       try {
         const r = await api('/api/projects/sample', { method: 'POST' });
         setProject(r.project, 'photos');
+        state.modal = null;
         await refreshProjects();
         toast('샘플 준비 완료! 사진 7장이 추천 공식대로 선택되어 있어요.', 'success');
       } catch (e) { toast(e.message, 'error'); }
@@ -1420,10 +1422,12 @@
     const burn = $('#opt-subs') ? $('#opt-subs').checked : true;
     const ad = $('#opt-ad') ? $('#opt-ad').checked : true;
     const hint = $('#opt-hint') ? $('#opt-hint').checked : true;
-    state.finalOpts = { burn, ad, hint };
-    await withBusy('컷 길이를 음성에 맞춰 재정렬하고 자막·전환·광고 표시를 입혀 최종 영상을 합성하고 있어요…\n(약 30~60초 걸려요)', async () => {
+    const progress = $('#opt-progress') ? $('#opt-progress').checked : true;
+    const whoosh = $('#opt-whoosh') ? $('#opt-whoosh').checked : true;
+    state.finalOpts = { burn, ad, hint, progress, whoosh };
+    await withBusy('컷 길이를 음성에 맞춰 재정렬하고 자막·전환·광고 표시·진행 바·우쉬 효과음을 입혀 최종 영상을 합성하고 있어요…\n(약 30~60초 걸려요)', async () => {
       try {
-        const r = await api(`/api/projects/${p.id}/final/compose`, { method: 'POST', json: { burn_subtitles: burn, show_ad: ad, show_hint_tags: hint } });
+        const r = await api(`/api/projects/${p.id}/final/compose`, { method: 'POST', json: { burn_subtitles: burn, show_ad: ad, show_hint_tags: hint, show_progress: progress, show_whoosh: whoosh } });
         updateProject(r.project);
         await refreshProjects();
         toast('🎉 최종 영상이 완성되었습니다!', 'success');
@@ -1528,6 +1532,7 @@
     switch (action) {
       case 'go-home': {
         if (state.project) goStage(state.project.stage || 'analysis');
+        else { state.stage = 'analysis'; render({ keepScroll: false }); window.scrollTo(0, 0); }
         return;
       }
       case 'open-archive': {
@@ -1726,8 +1731,13 @@
       await saveScriptNow(true);
       return;
     }
-    if (el.id === 'opt-subs' || el.id === 'opt-ad' || el.id === 'opt-hint') {
-      state.finalOpts = { burn: $('#opt-subs').checked, ad: $('#opt-ad').checked, hint: $('#opt-hint') ? $('#opt-hint').checked : true };
+    if (el.id === 'opt-subs' || el.id === 'opt-ad' || el.id === 'opt-hint' || el.id === 'opt-progress' || el.id === 'opt-whoosh') {
+      state.finalOpts = {
+        burn: $('#opt-subs').checked, ad: $('#opt-ad').checked,
+        hint: $('#opt-hint') ? $('#opt-hint').checked : true,
+        progress: $('#opt-progress') ? $('#opt-progress').checked : true,
+        whoosh: $('#opt-whoosh') ? $('#opt-whoosh').checked : true,
+      };
       return;
     }
     if (el.dataset && el.dataset.cutEngine) {
@@ -1953,15 +1963,10 @@
       toast('서버 상태를 확인하지 못했어요: ' + e.message, 'error', 6000);
     }
     await refreshProjects();
-    const last = localStorage.getItem('tss_project');
-    if (last) {
-      try {
-        const r = await api('/api/projects/' + last);
-        setProject(r.project, r.project.stage);
-      } catch (e) {
-        localStorage.removeItem('tss_project');
-      }
-    }
+    // v1.3.0: 앱을 열면 항상 깨끗한 빈 분석실에서 시작한다. 기존 프로젝트는 우측 상단 🗂️ 완성 보관함에서 연다.
+    state.project = null;
+    state.stage = 'analysis';
+    localStorage.removeItem('tss_project');
     state.initialized = true;
     render({ keepScroll: false });
   }

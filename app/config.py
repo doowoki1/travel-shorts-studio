@@ -43,6 +43,17 @@ AUDIO_LEAD = 0.12              # 컷 시작 → 해당 컷 음성 시작 지연(
 # v1.2.0 무료 모드 전환 효과 (컷 순서대로 번갈아 적용)
 XFADE_TRANSITIONS: list[str] = ["zoomin", "smoothup", "wipeleft", "fadewhite", "circleopen", "fade"]
 
+# v1.3.0 무료 영상 퀄리티 부스터 — 상단 진행 바 + 컷 전환 우쉬 효과음
+PROGRESS_BAR_HEIGHT = 6                 # 화면 맨 위(y=0) 코랄 프로그레스 바 높이(px)
+PROGRESS_BAR_COLOR = "0xff6b4a"         # 코랄 (#ff6b4a)
+PROGRESS_BAR_RGB = (255, 107, 74)
+SFX_DIR = CACHE_DIR / "sfx"
+WHOOSH_DURATION = 0.25                  # 부드러운 우쉬 전환 효과음 길이(초)
+WHOOSH_VOLUME_DB = -22.0                # 컷 전환마다 음성과 겹치지 않게 낮은 볼륨으로 믹싱
+
+# Gemini 모델 후보 — 신규 Google AI Studio 키에서 구 모델이 HTTP 404 를 반환하면 순서대로 자동 폴백
+GEMINI_MODEL_FALLBACKS: list[str] = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"]
+
 # v1.2.0 컷 장면 태그 · 클립당 영상 엔진 선택
 SCENE_TYPES: list[str] = [
     "야외 수영장", "실내 온수풀", "객실/침실", "오션뷰/전망", "자쿠지/스파", "테라스/조식", "외관/야경", "기타",
@@ -115,7 +126,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "tts_provider": "edge",
     "api_keys": {k: "" for k in API_KEY_FIELDS},
     "openai_model": "gpt-4o-mini",
-    "gemini_model": "gemini-2.5-flash",
+    "gemini_model": "gemini-3.5-flash-lite",
     "veo_model": "veo-3.0-generate-preview",
     "default_voice": "ko-KR-SunHiNeural",
     "default_rate": 1.2,

@@ -727,6 +727,54 @@ def _finalize_script(out: dict[str, Any], analysis: dict[str, Any], photos: list
     return out
 
 
+def gemini_model_candidates(configured: str | None) -> list[str]:
+    """설정에 입력된 모델을 우선으로 하고, 404 폴백 후보를 중복 없이 뒤에 붙인다."""
+    first = (configured or "").strip() or config.GEMINI_MODEL_FALLBACKS[0]
+    out = [first]
+    for m in config.GEMINI_MODEL_FALLBACKS:
+        if m not in out:
+            out.append(m)
+    return out
+
+
+def _is_gemini_model_unavailable(status_code: int, text: str) -> bool:
+    """Google AI Studio 신규 키에서 폐기된 모델을 요청했을 때 오는 오류인지 판별한다."""
+    if status_code == 404:
+        return True
+    low = (text or "").lower()
+    if status_code == 400:
+        return any(k in low for k in ("is no longer available", "no longer available to new users",
+                                      "not found", "not exist", "not supported"))
+    return False
+
+
+async def _gemini_post_json(url: str, key: str, body: dict[str, Any]) -> httpx.Response:
+    """Gemini generateContent POST (테스트에서 monkeypatch 할 수 있게 분리)."""
+    async with httpx.AsyncClient(timeout=120) as client:
+        return await client.post(url, headers={"x-goog-api-key": key, "Content-Type": "application/json"}, json=body)
+
+
+async def _gemini_generate_with_fallback(key: str, models: list[str], body: dict[str, Any]) -> tuple[httpx.Response, str]:
+    """models 순서대로 호출하고, 모델이 없을 때(HTTP 404)만 다음 후보로 폴백 재시도한다."""
+    last_resp: httpx.Response | None = None
+    last_model = models[0]
+    for i, model in enumerate(models):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        try:
+            r = await _gemini_post_json(url, key, body)
+        except httpx.HTTPError as exc:
+            raise ScriptError(f"Gemini 요청 실패: {exc}") from exc
+        last_resp, last_model = r, model
+        if r.status_code < 400:
+            return r, model
+        if _is_gemini_model_unavailable(r.status_code, r.text) and i < len(models) - 1:
+            continue
+        raise ScriptError(f"Gemini 오류 (HTTP {r.status_code}, 모델 {model}): {r.text[:300]}")
+    if last_resp is None:
+        raise ScriptError("Gemini 요청을 보내지 못했습니다.")
+    raise ScriptError(f"Gemini 오류 (HTTP {last_resp.status_code}, 모델 {last_model}): {last_resp.text[:300]}")
+
+
 async def generate_script_llm(provider: str, analysis: dict[str, Any], photos: list[dict[str, Any]],
                               settings: dict[str, Any], hook_style: str | None = None,
                               project_dir: Path | str | None = None) -> dict[str, Any]:
@@ -778,8 +826,7 @@ async def generate_script_llm(provider: str, analysis: dict[str, Any], photos: l
         key = config.get_api_key("gemini", settings)
         if not key:
             raise ScriptError("Gemini API 키가 설정되어 있지 않습니다. 설정 화면에서 입력하거나 무료 백코치 공식을 선택해 주세요.")
-        model = settings.get("gemini_model") or "gemini-2.5-flash"
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        models = gemini_model_candidates(settings.get("gemini_model"))
         parts: list[dict[str, Any]] = [{"text": user_prompt}]
         for ci, mime, b64 in images:
             parts.append({"text": f"컷 {ci} 이미지"})
@@ -789,13 +836,7 @@ async def generate_script_llm(provider: str, analysis: dict[str, Any], photos: l
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {"temperature": 0.85, "responseMimeType": "application/json"},
         }
-        try:
-            async with httpx.AsyncClient(timeout=120) as client:
-                r = await client.post(url, headers={"x-goog-api-key": key, "Content-Type": "application/json"}, json=body)
-        except httpx.HTTPError as exc:
-            raise ScriptError(f"Gemini 요청 실패: {exc}") from exc
-        if r.status_code >= 400:
-            raise ScriptError(f"Gemini 오류 (HTTP {r.status_code}): {r.text[:300]}")
+        r, used_model = await _gemini_generate_with_fallback(key, models, body)
         data = r.json()
         try:
             rparts = data["candidates"][0]["content"]["parts"]
@@ -804,6 +845,7 @@ async def generate_script_llm(provider: str, analysis: dict[str, Any], photos: l
             raise ScriptError(f"Gemini 응답 형식이 예상과 다릅니다: {str(data)[:200]}") from exc
         out = _finalize_script(_parse_llm_json(content), analysis, photos, hook_style)
         out["provider"] = "gemini"
+        out["model"] = used_model
         return out
     raise ScriptError(f"지원하지 않는 대본 제공자입니다: {provider}")
 

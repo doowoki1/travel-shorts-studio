@@ -1,4 +1,4 @@
-# 🎬 AI 여행 쇼츠 스튜디오 (`travel-shorts-studio`) — v1.2.0
+# 🎬 AI 여행 쇼츠 스튜디오 (`travel-shorts-studio`) — v1.3.0
 
 유튜브 여행 쇼츠 제작 흐름을 5단계 작업실로 옮긴 **로컬 풀스택 웹앱**입니다.
 **API 키 없이 무료로 바로 테스트**할 수 있고(ffmpeg + Edge-TTS + 내장 대본 공식), 원하면 **Google Veo · Kling · Runway · OpenAI · Gemini** 유료 API 키를 연결해 AI 생성으로 전환할 수 있습니다.
@@ -13,7 +13,20 @@
 
 ---
 
-## 🆕 v1.2.0 — 화면-자막 1:1 동기화 · 사진 삭제 · 클립 혼합 업그레이드
+## 🆕 v1.3.0 — Gemini 3.5 수정 · 빈 화면 시작 · 영상 퀄리티 부스터
+
+1. **Gemini API 404 오류 해결** — Google AI Studio 신규 키에서 `gemini-2.5-flash`가 HTTP 404(`is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite`)를 반환하던 문제를 고쳤습니다. 기본 `gemini_model`을 **`gemini-3.5-flash-lite`** 로 변경하고, 설정 모달의 모델 placeholder·안내를 업데이트했습니다. `script_engine.py` 는 설정 모델이 HTTP 404를 반환하면 **`gemini-3.5-flash-lite` → `gemini-2.5-flash` → `gemini-2.0-flash`** 후보를 순서대로 자동 폴백 재시도합니다(응답의 `model` 필드에 실제 사용한 모델 기록).
+2. **초기 화면을 깨끗한 빈 분석실로** — 앱을 열면 마지막 프로젝트를 자동 복원하거나 큰 샘플 배너를 띄우지 않고, **숙소 URL 입력 · 숙소 특징 메모 · 사진/동영상 드래그앤드롭 업로드**가 바로 가능한 빈 분석실에서 시작합니다. 기존 프로젝트는 우측 상단 **🗂️ 완성 보관함**에서 언제든 열고, 샘플 데모는 보관함 안의 작은 **✨ 샘플 데모** 버튼으로만 최소화했습니다. 분석실·사진방에는 **“💡 추천 공식: 물·수영장 3장 → 객실 2장 → 시그니처(뷰·조식·외관) 2장 (총 7~9컷)”** 글자 가이드만 깔끔하게 남겼습니다.
+3. **사진 삭제 `Not Found` 방지 & `run.bat` 포트 충돌 방지** — `DELETE /api/projects/{pid}/photos/{photo_id}` 라우트를 재확인하고, 정적 자산 캐시 버스팅을 `styles.css?v=1.3.0` · `app.js?v=1.3.0` 으로 올렸습니다. `run.bat` 은 PowerShell(`GetActiveTcpListeners`)로 점유 중인 포트를 확인해 **8000 → 8001 → 8002…** 중 빈 포트를 자동 선택해 서버를 띄우고 브라우저를 엽니다(직접 `set PORT=9000` 한 경우 그 값을 그대로 사용).
+4. **무료 영상 퀄리티 부스터** (완성본실 체크박스 기본 ON)
+   - **카메라 무빙 `핸드헬드 워크`**: 미세한 손떨림(고주파 사인 흔들림) + 부드러운 전진감(천천히 당기는 줌)으로 걷고 있는 듯한 핸드헬드 샷을 만듭니다.
+   - **분위기 효과 `글로우/햇살 빛번짐`**: 밝은 부분을 크게 블러해 screen 블렌딩하는 따뜻한 햇살 번짐(글로우) 효과.
+   - **상단 진행 바(Progress Bar)**: 화면 맨 위(`y=0`, 높이 `6px`)에 영상 진행률만큼 차오르는 **코랄색(`#ff6b4a`) 프로그레스 바** — 100만 뷰 릴스 스타일(ffmpeg color 소스 + geq 알파 마스크, 어두운 트랙 포함).
+   - **컷 전환 효과음(Soft Whoosh SFX)**: `tts_engine.ensure_whoosh_sfx()` 가 ffmpeg로 아주 은은한 0.25초 우쉬음을 `data/cache/sfx/whoosh.wav` 에 생성·캐시하고, 완성본실에서 컷이 바뀔 때마다 음성과 겹치지 않게 낮은 볼륨(**-22dB**)으로 믹싱합니다.
+
+---
+
+## 🕘 v1.2.0 — 화면-자막 1:1 동기화 · 사진 삭제 · 클립 혼합 업그레이드
 
 1. **분석실 사진 바로 삭제** — 분석 결과 카드의 각 사진·동영상 우측 상단 **✕** 버튼을 누르면 `DELETE /api/projects/{id}/photos/{photo_id}` 로 즉시 제거·저장됩니다(원본 파일·연결 클립·대본 `photo_id` 연결까지 정리).
 2. **사진 + 실제 짧은 동영상 클립 혼합 업로드** — 분석실·사진방 파일 업로드가 이미지뿐 아니라 **.mp4 / .mov / .webm** 도 받습니다. 동영상은 ffmpeg 첫 프레임 썸네일을 추출해 사진방에 같이 표시되고, `video_engine.py` 가 Ken Burns 대신 **9:16 세로 크롭 · 최대 3.5초 구간 트림 · 배속/슬로우**로 컷 길이에 맞춰 합류시킵니다.
@@ -47,22 +60,22 @@
 - 숙소 URL을 넣으면 `httpx` + `BeautifulSoup` 으로 제목·소개·이미지(최대 9장)를 자동 추출합니다.
 - 쿠팡 트래블 · 부킹닷컴 · 아고다처럼 **자동 접속(봇)을 차단하는 사이트**는 막힘을 친절하게 안내하고, 바로 옆의 **드래그앤드롭 다중 사진·동영상 클립 업로드 + 숙소 특징 메모** 입력으로 이어가게 해 줍니다(하이브리드 입력).
 - 분석 결과 카드의 각 사진·동영상 우측 상단 **✕** 로 즉시 삭제할 수 있습니다.
-- **[✨ 샘플 여수 오션뷰 풀빌라로 바로 테스트]** 버튼: 클릭 한 번으로 사진 8장(추천 공식대로 7장 선택 완료)이 준비되어 전체 흐름을 바로 체험할 수 있습니다.
+- 앱을 열면 **빈 분석실**에서 바로 시작하고, 상단에는 “💡 추천 공식: 물·수영장 3장 → 객실 2장 → 시그니처(뷰·조식·외관) 2장 (총 7~9컷)” 글자 가이드만 보여 줍니다. 샘플 데모는 **🗂️ 완성 보관함 → ✨ 샘플 데모** 에서 체험할 수 있습니다.
 
 ### 2. 사진방 — 사진 고르기 & 컷 옵션
 - 카드 그리드로 수집/업로드 사진과 동영상 클립을 보여 주고, **드래그** 또는 **순서 번호 입력**으로 정렬합니다.
 - 체크박스로 **7~9장 선택** (추천 공식: `💧 물·수영장 3장 → 🛏 객실 2장 → ✨ 시그니처 2장`, 화면 상단에 실시간 카운트 표시).
 - 컷마다 옵션:
   - **장면 태그**(`scene_type`) · **컷 한 줄 메모**(`caption_hint`, 예: “고래 타일 실내 온수풀”) — 대본·자막·포인트 태그에 그대로 반영
-  - **카메라 무빙** `줌인` / `줌아웃` / `좌우패닝` / `드론상승` (동영상 클립엔 적용 안 됨)
-  - **분위기 효과** `기본` / `온천 김·안개` / `반짝임`
+  - **카메라 무빙** `줌인` / `줌아웃` / `좌우패닝` / `드론상승` / `핸드헬드 워크` (동영상 클립엔 적용 안 됨)
+  - **분위기 효과** `기본` / `온천 김·안개` / `반짝임` / `글로우/햇살 빛번짐`
   - **사람 넣기** 토글 — 무료 데모에서는 자연스러운 커플 실루엣 오버레이로 합성(유료 이미지 편집 API를 붙이면 자연스러운 인물 합성으로 교체되는 자리)
   - **이 컷 제외** · **컷 길이**(2.5 / 3.0 / 3.5초 — 최종 합성에선 화면-자막 1:1 동기화를 위해 그 컷 음성 길이에 맞춰 자동 계산)
 - **컷 리듬 프리셋 · 시네마틱 색감 보정**을 사진방 상단에서 바로 고릅니다(영상실에서도 변경 가능).
 - **[확정하고 영상·대본 만들기]** → 영상 클립과 대본이 자동으로 만들어지며 영상실로 이동합니다.
 
 ### 3. 영상실 — 사진 → 세로형 영상 클립
-- **무료 기본 엔진**: `ffmpeg` Ken Burns 무빙으로 사진 1장을 1.8~6초(컷 리듬 프리셋) · 1080×1920 · 30fps MP4 클립으로 변환합니다. 동영상 클립은 **9:16 세로 크롭 · 최대 3.5초 원본 구간 · 배속/슬로우**로 처리합니다. (효과: 안개/김 텍스처 드리프트, 반짝임 스파클, 사람 실루엣 합성 / 색감: 선셋·오션·필름 무드)
+- **무료 기본 엔진**: `ffmpeg` Ken Burns 무빙으로 사진 1장을 1.8~6초(컷 리듬 프리셋) · 1080×1920 · 30fps MP4 클립으로 변환합니다. 동영상 클립은 **9:16 세로 크롭 · 최대 3.5초 원본 구간 · 배속/슬로우**로 처리합니다. (무빙: 줌인·줌아웃·좌우패닝·드론상승·**핸드헬드 워크** / 효과: 안개·김 텍스처 드리프트, 반짝임 스파클, **글로우·햇살 빛번짐**, 사람 실루엣 합성 / 색감: 선셋·오션·필름 무드)
 - **컷별 엔진 선택**: 컷마다 자동(프로젝트 기본) / 무료 FFmpeg / Google Veo / Kling AI / Runway 를 따로 골라 섞어 생성합니다. 오프닝 1~2컷만 유료 AI로 올리는 비용 절약 팁 배너가 함께 표시됩니다.
 - **어댑터 패턴**: 설정 화면이나 `.env` 에 키를 넣으면 **Google Veo / Kling AI / Runway** Image-to-Video API 를 실제로 호출합니다(`app/video_adapters.py`). 키가 없으면 해당 엔진은 🔒 로 표시됩니다.
 
@@ -81,7 +94,8 @@
 - Typecast · ElevenLabs API 키 입력 슬롯도 설정 화면에 준비되어 있습니다(ElevenLabs는 기본 voice id로 동작, Typecast는 슬롯만).
 
 ### 5. 완성본실 & 완성 보관함
-- `ffmpeg` 로 클립들을 **리드미컬 전환(zoomin · smoothup · wipeleft · fadewhite · circleopen · fade)** 으로 잇고 + TTS 오디오(+ **BGM -18dB 믹싱·페이드아웃**) + **오프닝 훅 타이틀 배너(0.0~2.6초)** + **한 줄 자막 번인**(libass, `MarginV 380` — 릴스/틱톡 하단 UI 세이프존 위) + **컷 포인트 태그**(좌상단 미니 배지, 옵션) + **우측 상단 `광고` 배지**(`x=W-w-44, y=96` — 상단 UI 회피) → **1080×1920 H.264 MP4**.
+- `ffmpeg` 로 클립들을 **리드미컬 전환(zoomin · smoothup · wipeleft · fadewhite · circleopen · fade)** 으로 잇고 + TTS 오디오(+ **BGM -18dB 믹싱·페이드아웃** + 컷 전환마다 **Soft Whoosh -22dB**) + **오프닝 훅 타이틀 배너(0.0~2.6초)** + **한 줄 자막 번인**(libass, `MarginV 380` — 릴스/틱톡 하단 UI 세이프존 위) + **컷 포인트 태그**(좌상단 미니 배지, 옵션) + **우측 상단 `광고` 배지**(`x=W-w-44, y=96` — 상단 UI 회피) + **상단 코랄 진행 바**(`y=0`, 6px, 옵션) → **1080×1920 H.264 MP4**.
+- **합성 옵션 체크박스**: 한 줄 자막 번인 · 우측 상단 광고 표시 · 컷 포인트 태그 · **상단 진행 바(기본 ON)** · **컷 전환 효과음(기본 ON)** 을 각각 켜고 끌 수 있습니다.
 - **BGM 선택**: `없음(음성만)` / `🌊 잔잔한 파도 앰비언트` / `🎹 몽환적 감성 패드 (Lo-fi)` / `🎵 내 BGM 업로드 (.mp3 · .wav)`. 내장 BGM은 ffmpeg 필터로 자동 생성해 `data/cache/bgm/`에 캐시합니다.
 - **📱 릴스/틱톡 UI 세이프존 미리보기** 토글로 영상 위에 좋아요·댓글 아이콘과 하단 캡션 가이드라인을 겹쳐 확인합니다.
 - **화면-자막 1:1 동기화**: TTS 단계의 컷 타임라인대로 클립을 다시 렌더링하고 xfade 오프셋·자막·음성·태그를 같은 시각 기준으로 배치합니다. 선택한 컷이 음성 생성 이후 바뀌면 대본실에서 [음성·자막 생성]을 다시 실행하라고 안내합니다.
@@ -109,7 +123,7 @@
 2. 시스템 `python` 또는 `py -3`(3.10 이상)가 있으면 `.venv` 가상환경을 만들어 사용
 3. 둘 다 없으면 `.python\` 폴더에 Python 3.12 embeddable을 내려받아 압축 해제 → `python312._pth`의 `import site` 활성화 → `get-pip.py`로 pip 설치 후 진행
 
-그다음 pip 업그레이드 → `requirements.txt` 패키지 설치 → 서버 실행(2초 뒤 브라우저 자동 열림) 순으로 진행됩니다. 처음 한 번만 내려받고, 다음 실행부터는 바로 시작됩니다.
+그다음 pip 업그레이드 → `requirements.txt` 패키지 설치 → 서버 실행(2초 뒤 브라우저 자동 열림) 순으로 진행됩니다. 처음 한 번만 내려받고, 다음 실행부터는 바로 시작됩니다. `run.bat` 은 실행 시 **8000 포트가 이미 사용 중이면 PowerShell로 빈 포트(8001 → 8002…)를 자동 선택**해 그 주소로 브라우저를 엽니다(구버전 서버에 붙어 `Not Found`가 뜨는 문제 방지).
 
 ### Mac / Linux — 원클릭
 ```bash
@@ -149,7 +163,7 @@ cp .env.example .env        # Windows: copy .env.example .env
 | 영상 | Runway | `runway` / `RUNWAY_API_KEY` | dev.runwayml.com | `gen4_turbo` Image-to-Video 태스크 폴링 |
 | 대본 | 무료 백코치 공식 | 없음 | — | 키워드 규칙 기반 템플릿 (기본) |
 | 대본 | OpenAI GPT | `openai` / `OPENAI_API_KEY` | platform.openai.com | Chat Completions (JSON 모드), 기본 `gpt-4o-mini` |
-| 대본 | Google Gemini | `gemini` / `GEMINI_API_KEY` | Google AI Studio | `generateContent` (JSON MIME), 기본 `gemini-2.5-flash` |
+| 대본 | Google Gemini | `gemini` / `GEMINI_API_KEY` | Google AI Studio | `generateContent` (JSON MIME), 기본 `gemini-3.5-flash-lite` (404 시 자동 폴백) |
 | TTS | Edge-TTS (무료 기본) | 없음 | — | `ko-KR-SunHiNeural` · `ko-KR-InJoonNeural` · `ko-KR-HyunsuMultilingualNeural` |
 | TTS | ElevenLabs | `elevenlabs` / `ELEVENLABS_API_KEY` | elevenlabs.io | 기본 voice id 로 문장별 합성 |
 | TTS | Typecast | `typecast` / `TYPECAST_API_KEY` | typecast.ai | **설정 슬롯만 준비** (현재는 Edge-TTS 사용 안내) |
@@ -193,7 +207,7 @@ subs/subtitles.srt  · subtitles.ass   한 줄 자막 파일
 output/final.mp4    최종 완성본 · badge_ad.png(광고 배지) · hook_banner.png(오프닝 훅 배너)
 fonts/              ASS 자막 번인용 폰트 복사본
 ```
-무료 내장 BGM 캐시: `data/cache/bgm/wave.wav` · `lofi.wav` (ffmpeg 자동 생성)
+무료 내장 BGM 캐시: `data/cache/bgm/wave.wav` · `lofi.wav` (ffmpeg 자동 생성) · 컷 전환 효과음 `data/cache/sfx/whoosh.wav`
 
 ---
 
@@ -220,7 +234,7 @@ fonts/              ASS 자막 번인용 폰트 복사본
 | GET | `/api/bgm/preview/{kind}` | 무료 내장 BGM(`wave`/`lofi`) 자동 생성·미리듣기 |
 | POST | `/api/projects/{id}/audio/generate` | edge-tts 음성 + 한 줄 자막 cue/SRT/ASS 생성 |
 | GET | `/api/projects/{id}/subs/srt\|ass` | 자막 파일 다운로드 |
-| POST | `/api/projects/{id}/final/compose` | `{burn_subtitles, show_ad, show_hint_tags}` 최종 합성(화면-자막 1:1 동기화 타임라인 사용) |
+| POST | `/api/projects/{id}/final/compose` | `{burn_subtitles, show_ad, show_hint_tags, show_progress, show_whoosh}` 최종 합성(화면-자막 1:1 동기화 타임라인 사용) |
 | GET | `/api/projects/{id}/final/download` | 완성 MP4 다운로드 |
 | GET | `/media/{id}/...` | 프로젝트 미디어(사진·클립·음성·영상) 정적 서빙 |
 
@@ -233,6 +247,8 @@ fonts/              ASS 자막 번인용 폰트 복사본
 - **"Edge-TTS 합성 실패"** → 인터넷 연결을 확인하세요(edge-tts는 Microsoft 음성 서비스에 접속). 잠시 후 다시 시도해도 됩니다.
 - **자막 글자가 네모(□)로 보여요** → `assets/fonts/NotoSansKR-Bold.otf` 파일이 있는지 확인하세요. (없으면 OS 기본 한글 폰트로 대체 시도)
 - **최종 합성이 느려요** → 1080×1920 30fps x264 인코딩이라 7~8컷 기준 대략 40~60초 걸립니다(4코어 기준).
+- **`gemini-2.5-flash` 에서 HTTP 404가 나요** → 신규 Google AI Studio 키는 구 모델을 막아 두었습니다. 기본값 `gemini-3.5-flash-lite` 를 쓰거나, 자동 폴백(3.5-flash-lite → 2.5-flash → 2.0-flash)이 동작하도록 업데이트된 v1.3.0 이상을 사용하세요.
+- **브라우저에 `Not Found`가 떠요** → 8000 포트에 구버전 서버가 떠 있을 수 있습니다. `run.bat` 을 다시 실행하면 빈 포트(8001…)로 자동 전환되고, 페이지 캐시는 `?v=1.3.0` 버전 쿼리로 함께 갱신됩니다.
 - **“선택한 컷(개수·순서)이 음성 생성 이후 바뀌었습니다”** → 사진 선택·순서를 바꾼 뒤에는 대본실에서 **[음성·자막 생성]** 을 다시 실행해 컷 타임라인을 새로 만들어 주세요.
 - **Windows에서 `python` 이 없대요** → 이제 `run.bat` 이 알아서 폴더 내부 `.python\`에 포터블 Python 3.12를 내려받아 구성합니다. 자동 설치가 실패하면 인터넷 연결(python.org · bootstrap.pypa.io 접속 가능 여부)을 확인하거나 python.org 설치 시 "Add python.exe to PATH" 를 체크해 주세요. `.python` 폴더를 지우면 다음 실행 때 다시 설치됩니다.
 - **저장된 데이터 초기화** → 앱 종료 후 `data/` 폴더를 지우면 됩니다(프로젝트·설정 모두 초기화).

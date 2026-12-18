@@ -16,11 +16,20 @@ CAMERA_MOVES: dict[str, str] = {
     "zoom_out": "줌아웃",
     "pan_lr": "좌우패닝",
     "drone_up": "드론상승",
+    "handheld_walk": "핸드헬드 워크",
+}
+CAMERA_PROMPT_EN: dict[str, str] = {
+    "zoom_in": "slow cinematic push in",
+    "zoom_out": "slow pull back",
+    "pan_lr": "smooth horizontal pan",
+    "drone_up": "rising drone shot",
+    "handheld_walk": "handheld walking shot, gentle forward push with subtle natural handheld shake",
 }
 EFFECTS: dict[str, str] = {
     "none": "기본",
     "mist": "온천 김/안개",
     "sparkle": "반짝임",
+    "glow": "글로우/햇살 빛번짐",
 }
 
 # 100만 뷰 쇼츠 분석 반영 — 컷 리듬 프리셋 (pattern interrupt용 빠른 첫 컷)
@@ -195,6 +204,11 @@ def _kenburns_expr(camera: str, frames: int, reverse: bool = False) -> tuple[str
         z = "1.18-0.03*" + p
         x = center_x
         y = f"(ih-ih/zoom)*(1-{p})"
+    elif camera == "handheld_walk":
+        # 미세한 손떨림(고주파 사인) + 부드러운 전진감(줌 천천히 당김) — 핸드헬드 워킹감
+        z = f"1.05+0.09*{p}"
+        x = f"{center_x}+12*sin(on*0.95)+5*sin(on*2.6)"
+        y = f"{center_y}+10*sin(on*0.78+1.1)+4*sin(on*2.2)"
     else:  # zoom_in
         z = f"1+0.13*{p}"
         x, y = center_x, center_y
@@ -319,6 +333,14 @@ def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, durati
             f"[kb][fg1]overlay=x='-34+22*sin(t*0.7)':y='-26-t*20':format=auto[k1];"
             f"[k1][fg2]overlay=x='22-26*sin(t*0.5)':y='-74-t*13':format=auto,{grade_chain}unsharp=5:5:0.5:5:5:0.0,format=yuv420p[vout]"
         )
+    elif effect == "glow":
+        # v1.3.0 글로우/햇살 빛번짐 — 밝은 부분을 크게 블러해 screen 블렌딩(따뜻한 햇살 번짐)
+        fc = (
+            f"[0:v]{kb},format=gbrp,split=2[g0][g1];"
+            "[g1]gblur=sigma=18,eq=brightness=0.08:contrast=0.92:saturation=1.12[gl];"
+            f"[g0][gl]blend=all_mode=screen:all_opacity=0.38,colorbalance=rs=0.04:gs=0.02:bs=-0.03,"
+            f"{grade_chain}unsharp=5:5:0.5:5:5:0.0,format=yuv420p[vout]"
+        )
     elif effect == "sparkle":
         rng = random.Random(int(hashlib.md5(f"{photo.get('id', '')}-{index}".encode()).hexdigest()[:8], 16))
         sparks = _sparkle_inputs(rng)
@@ -380,7 +402,7 @@ def build_prompt_for_photo(photo: dict[str, Any], analysis: dict[str, Any] | Non
     analysis = analysis or {}
     place = analysis.get("title") or "travel accommodation"
     tag = photo.get("tag", "")
-    cam = CAMERA_MOVES.get(photo.get("camera", "zoom_in"), "slow push in")
+    cam = CAMERA_PROMPT_EN.get(photo.get("camera", ""), "slow push in")
     bits = [f"Cinematic vertical travel shot of {place}"]
     if tag:
         bits.append(f"{tag} scene")
@@ -392,6 +414,8 @@ def build_prompt_for_photo(photo: dict[str, Any], analysis: dict[str, Any] | Non
         bits.append("drifting warm steam and light mist")
     elif photo.get("effect") == "sparkle":
         bits.append("sparkling sunlight glints on the water")
+    elif photo.get("effect") == "glow":
+        bits.append("warm golden sunlight bloom and soft glow flare")
     if photo.get("people"):
         bits.append("a couple seen from behind enjoying the view")
     return ", ".join(bits)

@@ -14,7 +14,16 @@ rem ======================================================================
 set "PY_VER=3.12.10"
 set "PY_URL=https://www.python.org/ftp/python/%PY_VER%/python-%PY_VER%-embed-amd64.zip"
 set "GET_PIP_URL=https://bootstrap.pypa.io/get-pip.py"
-if "%PORT%"=="" set "PORT=8000"
+
+rem ---------- v1.3.0 포트 자동 선택 (8000 → 8001 → 8002 …) ----------
+rem   이미 8000 포트에 구버전 서버가 떠 있으면 그 서버에 붙어 'Not Found'가 뜨는 문제를 막기 위해
+rem   PowerShell 로 현재 LISTEN 중인 포트를 확인해 비어 있는 첫 포트를 자동으로 고릅니다.
+rem   (사용자가 set PORT=9000 처럼 직접 지정한 경우에는 그 값을 그대로 사용합니다)
+if defined PORT goto :port_ready
+for /f "usebackq delims=" %%P in (`powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand JABFAHIAcgBvAHIAQQBjAHQAaQBvAG4AUAByAGUAZgBlAHIAZQBuAGMAZQA9ACcAUwBpAGwAZQBuAHQAbAB5AEMAbwBuAHQAaQBuAHUAZQAnAA0ACgAkAHUAcwBlAGQAPQBAACgAWwBTAHkAcwB0AGUAbQAuAE4AZQB0AC4ATgBlAHQAdwBvAHIAawBJAG4AZgBvAHIAbQBhAHQAaQBvAG4ALgBJAFAARwBsAG8AYgBhAGwAUAByAG8AcABlAHIAdABpAGUAcwBdADoAOgBHAGUAdABJAFAARwBsAG8AYgBhAGwAUAByAG8AcABlAHIAdABpAGUAcwAoACkALgBHAGUAdABBAGMAdABpAHYAZQBUAGMAcABMAGkAcwB0AGUAbgBlAHIAcwAoACkAIAB8ACAARgBvAHIARQBhAGMAaAAtAE8AYgBqAGUAYwB0ACAAewAgACQAXwAuAFAAbwByAHQAIAB9ACkADQAKACQAcABpAGMAawA9ADAADQAKAGYAbwByACgAJABwAD0AOAAwADAAMAA7ACAAJABwACAALQBsAGUAIAA4ADEAMAAwADsAIAAkAHAAKwArACkAewAgAGkAZgAoACQAdQBzAGUAZAAgAC0AbgBvAHQAYwBvAG4AdABhAGkAbgBzACAAJABwACkAewAgACQAcABpAGMAawA9ACQAcAA7ACAAYgByAGUAYQBrACAAfQAgAH0ADQAKAGkAZgAoACQAcABpAGMAawAgAC0AZQBxACAAMAApAHsAIAAkAHAAaQBjAGsAPQA4ADAAMAAwACAAfQANAAoAVwByAGkAdABlAC0ATwB1AHQAcAB1AHQAIAAkAHAAaQBjAGsADQAKAA==`) do set "PORT=%%P"
+if not defined PORT set "PORT=8000"
+:port_ready
+echo [포트] http://127.0.0.1:%PORT% 를 사용합니다. (8000이 사용 중이면 8001·8002… 로 자동 우회)
 
 set "PY_EXE="
 
@@ -190,7 +199,7 @@ exit /b 1
 echo.
 echo [오류] 서버가 오류로 종료되었습니다.
 echo        - 위에 표시된 오류 메시지를 확인해 주세요.
-echo        - 8000 포트를 다른 프로그램이 쓰고 있다면 다른 포트로 실행해 보세요:
+echo        - 방화벽/백신이 로컬 포트를 막고 있다면 다른 포트로 실행해 보세요:
 echo          set PORT=9000 ^&^& run.bat
 pause
 exit /b 1

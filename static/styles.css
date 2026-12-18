@@ -183,7 +183,16 @@ select.input { appearance: none; padding-right: 30px;
 .banner.error { background: var(--red-soft); border-color: #f1c5c0; color: #9c2e25; }
 .banner b { font-weight: 800; }
 
-/* ---------- sample hero ---------- */
+/* ---------- v1.3.0 추천 공식 글자 가이드 (샘플 배너 대체) ---------- */
+.formula-guide {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 14px; padding: 11px 15px;
+  background: var(--teal-soft); border: 1px solid #bfe3e6; border-radius: 12px;
+  color: var(--teal-dark); font-size: 13.5px; line-height: 1.5;
+}
+.formula-guide > span:first-child { font-size: 15px; }
+.formula-guide b { font-weight: 800; }
+
+/* ---------- sample hero (보관함 내부 샘플 데모 버튼 전용으로 최소화) ---------- */
 .sample-banner {
   position: relative; overflow: hidden; border-radius: var(--radius); padding: 24px 26px; margin-bottom: 16px;
   background: linear-gradient(120deg, #0b5f68 0%, #0e7c86 42%, #1aa0ab 72%, #ff7b5c 128%);
