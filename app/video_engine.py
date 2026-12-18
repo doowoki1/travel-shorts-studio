@@ -233,17 +233,32 @@ def _sparkle_inputs(rng: random.Random) -> list[dict[str, Any]]:
 
 
 def _render_video_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, dur: float,
-                       color_grade: str | None = None, log: list[str] | None = None) -> dict[str, Any]:
-    """업로드한 짧은 동영상 클립 → Ken Burns 대신 9:16 세로 크롭 + 최대 3.5초 트림 + 배속/슬로우로 걸이 맞춤."""
-    src = project_dir / photo["file"]
+                       color_grade: str | None = None, log: list[str] | None = None,
+                       src_rel: str | None = None, flow: bool = False) -> dict[str, Any]:
+    """업로드한 짧은 동영상 클립 / Google Flow 결과 영상 → 9:16 세로 크롭 + 트리밍으로 컷 길이를 맞춤.
+
+    - 일반 동영상 클립: 최대 3.5초 구간을 배속/슬로우로 컷 길이에 맞춤
+    - Flow 영상(flow=True): 원본이 컷보다 길면 앞에서부터 실시간(1x)으로 컷 길이만큼만 트리밍
+    """
+    src = project_dir / (src_rel or photo["file"])
     if not src.exists():
-        raise FileNotFoundError(f"동영상 파일이 없습니다: {photo['file']}")
+        raise FileNotFoundError(f"동영상 파일이 없습니다: {src_rel or photo['file']}")
     info = probe_media(src)
     src_dur = float(info.get("duration") or 0.0)
-    max_src = float(config.VIDEO_CLIP_MAX_SOURCE)
-    use_src = min(src_dur if src_dur > 0 else max_src, max_src)
-    use_src = max(use_src, 0.2)
-    factor = max(dur / use_src, 0.05)      # 1보다 크면 슬로우, 작으면 배속
+    if flow:
+        max_src = float(config.FLOW_CLIP_MAX_SOURCE)
+        if src_dur >= dur:
+            use_src = min(src_dur, max(max_src, dur))
+            use_src = dur
+            factor = 1.0
+        else:
+            use_src = max(min(src_dur if src_dur > 0 else dur, max_src), 0.2)
+            factor = max(dur / use_src, 0.05)
+    else:
+        max_src = float(config.VIDEO_CLIP_MAX_SOURCE)
+        use_src = min(src_dur if src_dur > 0 else max_src, max_src)
+        use_src = max(use_src, 0.2)
+        factor = max(dur / use_src, 0.05)      # 1보다 크면 슬로우, 작으면 배속
     frames = max(2, int(round(dur * config.FPS)))
     grade_id = color_grade if color_grade in COLOR_GRADES else "none"
     grade = grade_filter(grade_id)
@@ -281,12 +296,13 @@ def _render_video_clip(project_dir: Path, photo: dict[str, Any], out_path: Path,
         "photo_id": photo.get("id"),
         "file": str(out_path.relative_to(project_dir)).replace("\\", "/"),
         "duration": round(float(info.get("duration") or dur), 3),
-        "camera": "video",
+        "camera": "flow_video" if flow else "video",
         "effect": "none",
         "people": False,
         "color_grade": grade_id,
         "provider": "free",
         "kind": "video",
+        "flow_video": bool(flow),
         "src_used": round(use_src, 3),
         "speed": round(factor, 3),
     }
@@ -296,6 +312,11 @@ def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, durati
                 index: int = 0, log: list[str] | None = None, color_grade: str | None = None) -> dict[str, Any]:
     """사진 1장 → Ken Burns 무빙 클립 / 동영상 클립 → 9:16 세로 크롭·배속 클립 MP4 로 렌더링한다."""
     dur = clamp_duration(duration if duration is not None else photo.get("duration", config.SAMPLE_DURATION))
+    # v1.4.0: Google Flow 결과 영상이 연결된 컷은 원본 사진 대신 그 동영상으로 9:16 세로 크롭/트리밍
+    flow_rel = str(photo.get("flow_video_path") or "").strip()
+    if flow_rel and (project_dir / flow_rel).exists():
+        return _render_video_clip(project_dir, photo, out_path, dur, color_grade=color_grade, log=log,
+                                  src_rel=flow_rel, flow=True)
     if photo.get("kind") == "video":
         return _render_video_clip(project_dir, photo, out_path, dur, color_grade=color_grade, log=log)
     frames = max(2, int(round(dur * config.FPS)))

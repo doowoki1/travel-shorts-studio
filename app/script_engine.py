@@ -547,12 +547,18 @@ def _build_user_prompt(analysis: dict[str, Any], photos: list[dict[str, Any]] | 
     clauses = parse_memo_clauses(analysis.get("memo") or "")
     cut_info = []
     for i, c in enumerate(cuts, 1):
+        flow_on = bool(str(c.get("flow_video_path") or "").strip())
+        attached = f"컷 {i} 이미지"
+        if flow_on:
+            attached += " + Flow 영상 앞/중간 프레임 2장"
+        elif c.get("kind") == "video":
+            attached += " + 동영상 앞/중간 프레임 2장"
         cut_info.append({
             "컷": i,
-            "종류": "동영상 클립" if c.get("kind") == "video" else "사진",
+            "종류": ("동영상 클립" if c.get("kind") == "video" else "사진") + (" (Flow 영상 연결됨)" if flow_on else ""),
             "장면 태그": c.get("scene_type") or "기타",
             "컷 한 줄 메모": c.get("caption_hint") or "",
-            "첨부": f"컷 {i} 이미지",
+            "첨부": attached,
         })
     info = {
         "숙소명(참고용, 훜에서는 숨김)": _clean_title(analysis.get("title") or ""),
@@ -569,11 +575,31 @@ def _build_user_prompt(analysis: dict[str, Any], photos: list[dict[str, Any]] | 
         f"매우 중요: 선택한 컷은 총 {n}개이고, lines 배열은 정확히 {n}줄이어야 한다. i번째 줄은 첨부된 i번째 컷 이미지와 1:1 로 대응한다.\n"
         f"- 1번째 줄(type=hook): 1번째 컷 이미지에 맞는 훜. 지역·숙소명은 숨긴다.\n"
         f"- 2번째~{max(n - 1, 1)}번째 줄(type=body): 해당 컷 이미지에 실제로 보이는 것만 묘사하고 그 컷의 장면 태그·컷 한 줄 메모를 반영한다.\n"
+        "- 동영상 클립이나 Flow 영상이 연결된 컷은 첨부된 '앞/중간 프레임'의 실제 장면(움직임·배치·분위기)까지 보고 자막을 써라.\n"
         f"- 마지막 줄(type=cta): 저장·댓글 유도와 지역·숙소 공개.\n"
         "- ‘특징 메모 핵심 문구’는 빠짐없이 본문 줄들에 문구 그대로 포함한다.\n"
         "- hook_title 은 15자 이내, captions 는 플랫폼별 업로드용 캡션으로 써라.\n"
         + json.dumps(info, ensure_ascii=False, indent=2)
     )
+
+
+def _is_video_cut(cut: dict[str, Any]) -> bool:
+    """동영상 클립이거나 Google Flow 결과 동영상이 연결된 컷인지."""
+    return cut.get("kind") == "video" or bool(str(cut.get("flow_video_path") or "").strip())
+
+
+def _image_file_part(p: Path) -> tuple[str, str] | None:
+    try:
+        if not p.exists():
+            return None
+        im = Image.open(p)
+        im = ImageOps.exif_transpose(im).convert("RGB")
+        im.thumbnail((768, 768), Image.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=78)
+        return "image/jpeg", base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _cut_image_part(project_dir: Path | str | None, cut: dict[str, Any]) -> tuple[str, str] | None:
@@ -588,14 +614,68 @@ def _cut_image_part(project_dir: Path | str | None, cut: dict[str, Any]) -> tupl
         p = (Path(project_dir) / rel).resolve()
         if root not in p.parents or not p.exists():
             return None
-        im = Image.open(p)
-        im = ImageOps.exif_transpose(im).convert("RGB")
-        im.thumbnail((768, 768), Image.LANCZOS)
-        buf = io.BytesIO()
-        im.save(buf, "JPEG", quality=78)
-        return "image/jpeg", base64.b64encode(buf.getvalue()).decode("ascii")
+        return _image_file_part(p)
     except Exception:  # noqa: BLE001
         return None
+
+
+def _video_frame_parts(project_dir: Path | str | None, video_rel: str,
+                       cut_id: str) -> list[tuple[str, str]]:
+    """동영상(또는 Flow 결과 영상)에서 앞/중간 프레임 2장을 ffmpeg 로 추출해 비전 입력으로 만든다."""
+    if not project_dir or not video_rel:
+        return []
+    try:
+        root = Path(project_dir).resolve()
+        src = (Path(project_dir) / video_rel).resolve()
+        if root not in src.parents or not src.exists():
+            return []
+    except Exception:  # noqa: BLE001
+        return []
+    from .ffmpeg_utils import probe_media, run_ffmpeg
+    try:
+        dur = float(probe_media(src).get("duration") or 0.0)
+    except Exception:  # noqa: BLE001
+        dur = 0.0
+    times = [max(dur * 0.20, 0.05), max(dur * 0.55, 0.15)] if dur > 0.5 else [0.05]
+    work = Path(project_dir) / "work"
+    work.mkdir(parents=True, exist_ok=True)
+    parts: list[tuple[str, str]] = []
+    for j, t in enumerate(times, 1):
+        out = work / f"cutframe_{cut_id}_{j}.jpg"
+        try:
+            run_ffmpeg(["-y", "-ss", f"{t:.2f}", "-i", str(src), "-frames:v", "1",
+                        "-vf", "scale='min(768,iw)':-2", "-q:v", "3", str(out)], timeout=60)
+            part = _image_file_part(out)
+            if part:
+                parts.append(part)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            try:
+                out.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return parts
+
+
+def _cut_image_parts(project_dir: Path | str | None, cut: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """컷 하나의 비전 입력 목록: [(라벨, mime, base64)] — 동영상/Flow 컷은 추가로 앞·중간 프레임 2장."""
+    out: list[tuple[str, str, str]] = []
+    part = _cut_image_part(project_dir, cut)
+    if part:
+        out.append(("대표 이미지", part[0], part[1]))
+    flow_rel = str(cut.get("flow_video_path") or "").strip()
+    if flow_rel:
+        labels = ["Flow 영상 앞 프레임", "Flow 영상 중간 프레임"]
+        frames = _video_frame_parts(project_dir, flow_rel, str(cut.get("id") or "cut"))
+        for k, fp in enumerate(frames):
+            out.append((labels[k] if k < len(labels) else f"Flow 영상 프레임 {k + 1}", fp[0], fp[1]))
+    elif cut.get("kind") == "video" and cut.get("file"):
+        labels = ["동영상 앞 프레임", "동영상 중간 프레임"]
+        frames = _video_frame_parts(project_dir, str(cut["file"]), str(cut.get("id") or "cut"))
+        for k, fp in enumerate(frames):
+            out.append((labels[k] if k < len(labels) else f"동영상 프레임 {k + 1}", fp[0], fp[1]))
+    return out
 
 
 def _parse_llm_json(text: str) -> dict[str, Any]:
@@ -780,11 +860,10 @@ async def generate_script_llm(provider: str, analysis: dict[str, Any], photos: l
                               project_dir: Path | str | None = None) -> dict[str, Any]:
     user_prompt = _build_user_prompt(analysis, photos, hook_style)
     cuts = _selected_photos(photos)
-    images: list[tuple[int, str, str]] = []
+    images: list[tuple[int, str, str, str]] = []
     for i, cut in enumerate(cuts, 1):
-        part = _cut_image_part(project_dir, cut)
-        if part:
-            images.append((i, part[0], part[1]))
+        for label, mime, b64 in _cut_image_parts(project_dir, cut):
+            images.append((i, label, mime, b64))
     if provider == "openai":
         key = config.get_api_key("openai", settings)
         if not key:
@@ -792,8 +871,8 @@ async def generate_script_llm(provider: str, analysis: dict[str, Any], photos: l
         model = settings.get("openai_model") or "gpt-4o-mini"
         if images:
             blocks: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
-            for ci, mime, b64 in images:
-                blocks.append({"type": "text", "text": f"컷 {ci} 이미지"})
+            for ci, label, mime, b64 in images:
+                blocks.append({"type": "text", "text": f"컷 {ci} {label}"})
                 blocks.append({"type": "image_url",
                                "image_url": {"url": f"data:{mime};base64,{b64}", "detail": "low"}})
             user_content: Any = blocks
@@ -828,8 +907,8 @@ async def generate_script_llm(provider: str, analysis: dict[str, Any], photos: l
             raise ScriptError("Gemini API 키가 설정되어 있지 않습니다. 설정 화면에서 입력하거나 무료 백코치 공식을 선택해 주세요.")
         models = gemini_model_candidates(settings.get("gemini_model"))
         parts: list[dict[str, Any]] = [{"text": user_prompt}]
-        for ci, mime, b64 in images:
-            parts.append({"text": f"컷 {ci} 이미지"})
+        for ci, label, mime, b64 in images:
+            parts.append({"text": f"컷 {ci} {label}"})
             parts.append({"inline_data": {"mime_type": mime, "data": b64}})
         body = {
             "system_instruction": {"parts": [{"text": _SYSTEM_PROMPT}]},

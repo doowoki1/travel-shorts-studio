@@ -62,6 +62,7 @@ CLIP_ENGINES: list[str] = ["", "free", "veo", "kling", "runway"]   # "" = 프로
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".webm")
 VIDEO_MAX_BYTES = 120 * 1024 * 1024    # 동영상 클립 업로드 상한
 VIDEO_CLIP_MAX_SOURCE = 3.5            # 동영상 클립은 원본 최대 3.5초 구간만 사용(배속·슬로우로 컷 길이에 맞춤)
+FLOW_CLIP_MAX_SOURCE = 12.0           # v1.4.0 Google Flow 결과 영상은 최대 12초까지 실시간 구간을 사용해 컷 길이에 맞춤
 HINT_TAG_X = 44                        # 컷 포인트 태그 좌상단 x
 HINT_TAG_Y = 104                       # 우측 상단 광고 배지(y=96)와 같은 줄, 겹치지 않게 좌측 배치
 

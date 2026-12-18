@@ -179,6 +179,15 @@ def load_project(pid: str) -> dict[str, Any] | None:
                 ph.setdefault("scene_type", "기타")
                 ph.setdefault("caption_hint", "")
                 ph.setdefault("clip_engine", "")
+                # v1.4.0: AI 비전 분류(water/room/signature/other) · Google Flow 프롬프트 · Flow 결과 동영상 연결
+                ph.setdefault("category", "")
+                ph.setdefault("ai_classified", False)
+                ph.setdefault("flow_prompt", "")
+                ph.setdefault("flow_prompt_source", "")
+                ph.setdefault("flow_prompt_notice", "")
+                ph.setdefault("flow_video_path", "")
+                ph.setdefault("flow_video_thumb", "")
+                ph.setdefault("flow_video_duration", 0.0)
         for ln in (data.get("script") or {}).get("lines") or []:
             if isinstance(ln, dict):
                 ln.setdefault("photo_id", None)
@@ -244,6 +253,29 @@ def _safe_unlink(project_dir: Path, rel: str | None) -> None:
         pass
 
 
+def reorder_photos(project: dict[str, Any], photo_ids: list[str]) -> list[dict[str, Any]]:
+    """photo_ids 순서대로 프로젝트 사진/동영상 클립 순서를 즉시 바꾸고 order(1..n)를 다시 매긴다.
+
+    photo_ids 에 없는 사진은 기존 순서를 유지한 채 뒤에 붙인다. 호출한 쪽에서 save_project 를 수행한다.
+    """
+    photos = project.get("photos") or []
+    by_id = {ph.get("id"): ph for ph in photos}
+    ordered: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw_id in photo_ids or []:
+        pid_ = str(raw_id)
+        if pid_ in by_id and pid_ not in seen:
+            seen.add(pid_)
+            ordered.append(by_id[pid_])
+    for ph in photos:
+        if ph.get("id") not in seen:
+            ordered.append(ph)
+    for i, ph in enumerate(ordered, 1):
+        ph["order"] = i
+    project["photos"] = ordered
+    return ordered
+
+
 def delete_photo(project: dict[str, Any], photo_id: str) -> dict[str, Any] | None:
     """사진/동영상 클립 1개를 프로젝트에서 즉시 제거한다(파일·연결 클립·대본 photo_id 정리).
 
@@ -279,6 +311,8 @@ def delete_photo(project: dict[str, Any], photo_id: str) -> dict[str, Any] | Non
                 ln["photo_id"] = None
         _safe_unlink(d, target.get("file"))
         _safe_unlink(d, target.get("thumb"))
+        _safe_unlink(d, target.get("flow_video_path"))
+        _safe_unlink(d, target.get("flow_video_thumb"))
     return target
 
 

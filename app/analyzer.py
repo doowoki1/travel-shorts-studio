@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import io
 import ipaddress
+import json
 import re
 import socket
 from pathlib import Path
@@ -14,7 +15,7 @@ import httpx
 from bs4 import BeautifulSoup
 from PIL import Image, ImageOps
 
-from . import config
+from . import config, flow_helper
 from .ffmpeg_utils import FFmpegRunError, probe_media, run_ffmpeg
 from .store import new_id
 
@@ -116,6 +117,320 @@ SAMPLE_SCENE_HINTS: dict[str, tuple[str, str]] = {
     "07_breakfast_terrace": ("테라스/조식", "테라스 조식"),
     "08_pool_night": ("야외 수영장", "야간 수영장"),
 }
+
+
+# --------------------------------------------------------------------------- #
+# v1.4.0 리뷰·소구점 자동 추출 + AI 비전 사진 분류
+# --------------------------------------------------------------------------- #
+FEATURE_MARKERS: list[tuple[tuple[str, ...], str]] = [
+    (("인피니티", "infinity"), "인피니티 수영장"),
+    (("수영장", "pool", "풀장"), "수영장"),
+    (("오션뷰", "바다뷰", "바다", "해변", "ocean view", "sea view"), "오션뷰"),
+    (("자쿠지", "스파", "온천", "jacuzzi", "spa"), "자쿠지 스파"),
+    (("조식", "브런치", "breakfast", "brunch"), "조식"),
+    (("테라스", "terrace"), "테라스"),
+    (("독채", "프라이빗", "private"), "프라이빗 독채"),
+    (("바베큐", "바비큐", "bbq"), "바비큐"),
+    (("루프탑", "rooftop"), "루프탑"),
+    (("야경", "night view"), "야경"),
+]
+REVIEW_HINTS = ("review", "후기", "리뷰", "testimonial", "comment", "평점", "별점", "real guest", "이용 후기")
+CLASSIFY_CATEGORY_MAP = {
+    "water": "물", "물": "물", "pool": "물",
+    "room": "객실", "객실": "객실",
+    "signature": "시그니처", "시그니처": "시그니처",
+    "other": "기타", "기타": "기타", "": "기타",
+}
+CLASSIFY_TO_CATEGORY = {"물": "water", "객실": "room", "시그니처": "signature", "기타": "other"}
+
+
+def _clean_snippet(s: Any) -> str:
+    t = re.sub(r"\s+", " ", str(s or "")).strip()
+    t = re.sub(r"^(리뷰|후기|review|average rating)\s*[:\-]\s*", "", t, flags=re.I).strip()
+    return t
+
+
+def _walk_jsonld(node: Any, out: list[str]) -> None:
+    if isinstance(node, list):
+        for x in node:
+            _walk_jsonld(x, out)
+        return
+    if not isinstance(node, dict):
+        return
+    desc = _clean_snippet(node.get("description"))
+    if desc and 20 <= len(desc) <= 400:
+        out.append(desc[:240])
+    rev = node.get("review")
+    if isinstance(rev, (dict, list)):
+        for r in (rev if isinstance(rev, list) else [rev]):
+            if isinstance(r, dict):
+                body = _clean_snippet(r.get("reviewBody") or r.get("description") or r.get("text"))
+                if body and 12 <= len(body) <= 300:
+                    out.append(body[:240])
+                elif _clean_snippet(r.get("name")):
+                    out.append(_clean_snippet(r.get("name"))[:120])
+    ag = node.get("aggregateRating")
+    if isinstance(ag, dict):
+        val = ag.get("ratingValue")
+        cnt = ag.get("reviewCount") or ag.get("ratingCount")
+        if val:
+            out.append(f"평점 {val}" + (f" (리뷰 {cnt}개)" if cnt else ""))
+    for key in ("@graph", "itemListElement", "item"):
+        if key in node:
+            _walk_jsonld(node[key], out)
+
+
+def extract_review_snippets(soup: BeautifulSoup, raw_text: str = "", limit: int = 20) -> list[str]:
+    """숙소 페이지에서 리뷰·후기·특징 문구를 수집한다(JSON-LD description/review + 본문 후기/특징)."""
+    found: list[str] = []
+    for sc in soup.find_all("script", attrs={"type": re.compile("ld\\+json", re.I)}):
+        raw = sc.string or sc.get_text() or ""
+        if not raw.strip():
+            continue
+        try:
+            data = json.loads(raw)
+            _walk_jsonld(data, found)
+        except (json.JSONDecodeError, TypeError):
+            for m in re.finditer(r'"(?:description|reviewBody)"\s*:\s*"((?:[^"\\]|\\.){20,400})"', raw):
+                try:
+                    found.append(_clean_snippet(json.loads('"' + m.group(1) + '"'))[:240])
+                except json.JSONDecodeError:
+                    continue
+    # 본문 내 리뷰/후기 영역
+    for el in soup.select("[class*=review], [id*=review], [class*=Review], [class*=후기], [class*=리뷰], "
+                          "[class*=testimonial], [class*=comment], [class*=평점]"):
+        for p in el.find_all(["p", "li", "span", "div"]):
+            txt = _clean_snippet(p.get_text(" "))
+            if 18 <= len(txt) <= 240:
+                found.append(txt)
+    # 본문 문단·목록 중 리뷰/특징 키워드가 있는 문구
+    for p in soup.find_all(["p", "li", "blockquote"]):
+        txt = _clean_snippet(p.get_text(" "))
+        if not (18 <= len(txt) <= 220):
+            continue
+        low = txt.lower()
+        if any(k in low for k in REVIEW_HINTS) or any(k in low for kws, _ in FEATURE_MARKERS for k in kws):
+            found.append(txt)
+    # 중복 제거 (정규화 기준) + 순서 유지
+    out: list[str] = []
+    seen: set[str] = set()
+    for s in found:
+        key = re.sub(r"\W+", "", s)[:120]
+        if len(key) < 10 or key in seen:
+            continue
+        seen.add(key)
+        out.append(s)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _shorten(s: str, n: int = 64) -> str:
+    s = re.sub(r"\s+", " ", s).strip()
+    return s if len(s) <= n else s[: n - 1].rstrip() + "…"
+
+
+def build_selling_points_fallback(analysis: dict[str, Any], snippets: list[str] | None = None,
+                                  max_lines: int = 5) -> str:
+    """API 키가 없을 때 HTML 에서 뽑은 특징·리뷰 문구로 핵심 소구점 3~5줄을 조합한다."""
+    snippets = [s for s in (snippets or []) if _clean_snippet(s)]
+    blob = " ".join([str(analysis.get("title") or ""), str(analysis.get("description") or ""),
+                     " ".join(snippets)]).lower()
+    lines: list[str] = []
+    used: set[str] = set()
+    used_snips: set[str] = set()
+
+    def _snip_key(s: str) -> str:
+        return re.sub(r"\W+", "", _clean_snippet(s))[:70]
+
+    def push(line: str) -> None:
+        line = re.sub(r"[·•]", " ", _clean_snippet(line))
+        line = re.sub(r"\s+", " ", line).strip(" ,;-—")
+        key = re.sub(r"\W+", "", line)[:60]
+        if len(key) < 4 or key in used or len(lines) >= max_lines:
+            return
+        used.add(key)
+        lines.append(line)
+
+    # 1) 페이지에서 감지한 특징 키워드별 소구점
+    for kws, label in FEATURE_MARKERS:
+        if len(lines) >= 3:
+            break
+        if not any(k in blob for k in kws):
+            continue
+        match = next((s for s in snippets if any(k in s.lower() for k in kws)
+                      and _snip_key(s) not in used_snips), "")
+        if match:
+            used_snips.add(_snip_key(match))
+            push(f"{label} — {_shorten(match, 52)}")
+        else:
+            push(label)
+    # 2) 리뷰·후기 문구로 채우기
+    for s in snippets:
+        if len(lines) >= max_lines:
+            break
+        if _snip_key(s) in used_snips:
+            continue
+        used_snips.add(_snip_key(s))
+        push(_shorten(s, 72))
+    # 3) 그래도 부족하면 소개·제목으로 3줄 최소 보장
+    if len(lines) < 3:
+        desc = _clean_snippet(analysis.get("description"))
+        if desc:
+            push(_shorten(desc, 72))
+        for part in re.split(r"[,/\n]|(?<=[.!?])\s+", desc):
+            if len(lines) >= 3:
+                break
+            if len(part.strip()) >= 6:
+                push(_shorten(part, 60))
+        title = _clean_snippet(analysis.get("title"))
+        if title and len(lines) < 3:
+            push(f"{title} 핵심 소구점")
+    return "\n".join(f"• {ln}" for ln in lines[:max_lines])
+
+
+async def summarize_selling_points(analysis: dict[str, Any], snippets: list[str],
+                                   settings: dict[str, Any] | None) -> tuple[str, str]:
+    """리뷰·소개 문구를 LLM 으로 요약해 숙소 특징 메모용 핵심 소구점 3~5줄을 만든다.
+
+    반환: (memo 텍스트, source: openai|gemini|html)
+    """
+    fallback = build_selling_points_fallback(analysis, snippets)
+    provider = flow_helper.available_llm_provider(settings or {})
+    if not provider:
+        return fallback, "html"
+    info = {
+        "숙소명": analysis.get("title") or "",
+        "사이트": analysis.get("site_name") or "",
+        "소개": analysis.get("description") or "",
+        "리뷰_후기_문구": snippets[:14],
+    }
+    prompt = (
+        "아래 숙소 페이지 정보(소개·리뷰·후기 문구)만 근거로, 여행 쇼츠 대본에 바로 쓸 수 있는 "
+        "한국어 핵심 소구점을 3~5줄로 요약해라.\n"
+        "규칙: 각 줄은 짧고 구체적인 사실 한 가지(시설·전망·가격·조식·위치·분위기·후기 포인트), "
+        "과장·지어내기 금지, 페이지에 없는 내용은 쓰지 말 것, 한 줄은 32자 이내.\n"
+        "반드시 JSON 으로만 답한다: {\"selling_points\": [\"...\", \"...\", \"...\"]}\n"
+        + json.dumps(info, ensure_ascii=False, indent=2)
+    )
+    system = ("너는 한국 여행 숙소 쇼츠 기획자다. 페이지에 실제로 있는 사실만 골라 읽는 사람이 저장하고 싶어지는 "
+              "핵심 소구점 한 줄들을 만든다. JSON 외의 텍스트는 출력하지 않는다.")
+    try:
+        text, used = await flow_helper.vision_call(settings or {}, prompt, [], system, temperature=0.3)
+        data = flow_helper._parse_json_object(text)
+        raw = data.get("selling_points") or data.get("points") or []
+        if isinstance(raw, str):
+            raw = [x for x in raw.splitlines() if x.strip()]
+        lines: list[str] = []
+        for x in raw if isinstance(raw, list) else []:
+            t = re.sub(r"^[•\-\d.)\s]+", "", _clean_snippet(x)).strip()
+            if t:
+                lines.append(t[:60])
+            if len(lines) >= 5:
+                break
+        if len(lines) < 3:
+            return fallback, "html"
+        return "\n".join(f"• {ln}" for ln in lines), used
+    except Exception:  # noqa: BLE001
+        return fallback, "html"
+
+
+VISION_CLASSIFY_SYSTEM = (
+    "You are an expert hotel/resort photo classifier for Korean travel shorts. "
+    "Look at each photo carefully and classify it by its ACTUAL visual content. "
+    "Return JSON only: {\"items\": [{\"index\": 1, \"category\": \"water\", \"scene_type\": \"...\", "
+    "\"caption_hint\": \"...\"}]}"
+)
+
+
+def _vision_classify_prompt(n: int, names: list[str]) -> str:
+    scenes = ", ".join(config.SCENE_TYPES)
+    return (
+        f"There are {n} images attached in order (Image 1 .. Image {n}). "
+        f"File hints (may be meaningless): {json.dumps(names, ensure_ascii=False)}\n"
+        "For EVERY image, from its actual visible content, choose:\n"
+        "- category: one of water | room | signature | other\n"
+        "  water = pool, indoor heated pool, ocean/sea/beach view, jacuzzi/SPA, bathtub with view; "
+        "  room = bedroom, living room, suite interior, bathroom interior; "
+        "  signature = breakfast, terrace, exterior/night view, rooftop, photo spot, lounge;"
+        "  other = anything you cannot confidently place in the three above.\n"
+        f"- scene_type: EXACTLY one of [{scenes}]\n"
+        "- caption_hint: a very short Korean phrase describing what is actually visible (8~22 chars), "
+        "e.g. '바다가 보이는 인피니티풀', '고래 벽화 실내 온수풀'. Do not invent things not visible.\n"
+        "Do not force a 3-2-2 split — honesty matters more. Return all items in one JSON object."
+    )
+
+
+def apply_vision_classification(photos: list[dict[str, Any]], data: dict[str, Any]) -> int:
+    """LLM 비전 분류 JSON 결과를 사진 dict 에 적용한다(태그·category·scene_type·caption_hint)."""
+    items = data.get("items") or data.get("photos") or data.get("results") or []
+    if not isinstance(items, list) or not photos:
+        return 0
+    idxs: list[int] = []
+    for it in items:
+        if isinstance(it, dict):
+            try:
+                idxs.append(int(it.get("index", it.get("id", 0))))
+            except (TypeError, ValueError):
+                idxs.append(0)
+    zero_based = bool(idxs) and min(idxs) == 0 and max(idxs) < len(photos)
+    applied = 0
+    for pos, it in enumerate(items):
+        if not isinstance(it, dict):
+            continue
+        try:
+            idx = int(it.get("index", it.get("id", pos + 1)))
+        except (TypeError, ValueError):
+            idx = pos + 1
+        if zero_based:
+            idx += 1
+        if idx < 1 or idx > len(photos):
+            idx = pos + 1
+        if idx < 1 or idx > len(photos):
+            continue
+        ph = photos[idx - 1]
+        cat_raw = str(it.get("category") or it.get("tag") or "").strip().lower()
+        tag = CLASSIFY_CATEGORY_MAP.get(cat_raw, "기타")
+        ph["tag"] = tag
+        ph["category"] = CLASSIFY_TO_CATEGORY.get(tag, "other")
+        scene = str(it.get("scene_type") or "").strip()
+        ph["scene_type"] = scene if scene in config.SCENE_TYPES else "기타"
+        hint = re.sub(r"\s+", " ", str(it.get("caption_hint") or "")).strip()
+        if hint:
+            ph["caption_hint"] = hint[:40]
+        ph["ai_classified"] = True
+        applied += 1
+    return applied
+
+
+async def classify_photos_vision(project_dir: Path, photos: list[dict[str, Any]],
+                                 settings: dict[str, Any] | None) -> dict[str, Any]:
+    """수집·업로드된 사진 전체를 비전 API 로 한 번에 분류한다(키가 없으면 아무것도 하지 않음)."""
+    provider = flow_helper.available_llm_provider(settings or {})
+    if not provider or not photos:
+        return {"classified": 0, "provider": "", "error": ""}
+    targets: list[dict[str, Any]] = []
+    images: list[tuple[str, str]] = []
+    names: list[str] = []
+    for ph in photos:
+        rel = ph.get("thumb") if ph.get("kind") == "video" and ph.get("thumb") else ph.get("file")
+        part = flow_helper.image_b64(project_dir / str(rel or ""), max_side=512) if rel else None
+        if not part:
+            continue
+        targets.append(ph)
+        images.append(part)
+        names.append(str(ph.get("name") or ""))
+    if not images:
+        return {"classified": 0, "provider": provider, "error": "분석할 이미지가 없습니다."}
+    prompt = _vision_classify_prompt(len(images), names)
+    try:
+        text, used = await flow_helper.vision_call(settings or {}, prompt, images,
+                                                   VISION_CLASSIFY_SYSTEM, temperature=0.15)
+        data = flow_helper._parse_json_object(text)
+        applied = apply_vision_classification(targets, data)
+        return {"classified": applied, "provider": used, "error": ""}
+    except Exception as exc:  # noqa: BLE001
+        return {"classified": 0, "provider": provider, "error": str(exc)}
 
 
 def infer_scene_type(name: str) -> str:
@@ -352,16 +667,33 @@ def _valid_image_size(data: bytes) -> tuple[int, int] | None:
         return None
 
 
-async def analyze_url(url: str, memo: str, project_dir: Path, max_images: int = MAX_IMAGES) -> dict[str, Any]:
+def _extract_alt_map(soup: BeautifulSoup, base_url: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for img in soup.find_all("img"):
+        alt = re.sub(r"\s+", " ", str(img.get("alt") or "")).strip()
+        if not alt:
+            continue
+        for attr in ("src", "data-src", "data-lazy-src", "data-original", "data-url"):
+            u = img.get(attr)
+            if u:
+                key = urljoin(base_url, str(u).strip())
+                out[key] = alt
+    return out
+
+
+async def analyze_url(url: str, memo: str, project_dir: Path, max_images: int = MAX_IMAGES,
+                      settings: dict[str, Any] | None = None) -> dict[str, Any]:
     """URL 페이지를 분석한다.
 
-    반환: {status: ok|blocked|empty|error, url, site_name, title, description, message, photos: [photo dict]}
+    반환: {status: ok|blocked|empty|error, url, site_name, title, description, message, photos: [photo dict],
+          review_snippets: [...], selling_points: str, memo_source: str, classify: {...}}
     """
     url = normalize_url(url)
     # v1 주소 -> v2 로 리다이렉트되는 사이트가 있어 /v2/ 로 보정
     result: dict[str, Any] = {
         "status": "ok", "url": url, "site_name": "", "title": "", "description": "",
-        "blocked": False, "message": "", "photos": [],
+        "blocked": False, "message": "", "photos": [], "review_snippets": [],
+        "selling_points": "", "memo_source": "", "classify": {},
     }
     host = (urlparse(url).hostname or "").lower()
     try:
@@ -390,8 +722,11 @@ async def analyze_url(url: str, memo: str, project_dir: Path, max_images: int = 
             result["title"] = (meta("og:title") or (soup.title.string.strip() if soup.title and soup.title.string else "")
                                or result["site_name"])
             result["description"] = meta("og:description") or meta("description")
+            snippets = extract_review_snippets(soup, text)
+            result["review_snippets"] = snippets
 
             candidates = _extract_image_candidates(soup, final_url)
+            alt_map = _extract_alt_map(soup, final_url)
             photos: list[dict[str, Any]] = []
             if not block:
                 sem = asyncio.Semaphore(4)
@@ -411,20 +746,32 @@ async def analyze_url(url: str, memo: str, project_dir: Path, max_images: int = 
                             continue
                         if not _valid_image_size(data):
                             continue
-                        alt = ""
+                        alt = alt_map.get(u, "")
                         # alt 텍스트 매칭 (후보 url 로 태그 추정)
                         try:
                             rel, name = save_image_bytes(data, project_dir, Path(urlparse(u).path).name or "photo.jpg")
                         except AnalyzeError:
                             continue
+                        # v1.4.0: 단서가 있을 때만 분류하고, 모르면 억지로 라벨을 붙이지 않는다(기타 유지)
                         tag = guess_tag(alt + " " + u + " " + name)
-                        if tag == "기타":
-                            tag = next_tag_by_pattern(len(photos))
                         order = len(photos) + 1
                         photos.append(make_photo(rel, name, tag=tag, order=order, selected=len(photos) < 9,
                                                  added_by="url"))
 
             result["photos"] = photos
+            # v1.4.0: 리뷰·특징 → 핵심 소구점 3~5줄 자동 생성 (키 있으면 LLM 요약, 없으면 HTML 조합)
+            if not block and (result["title"] or result["description"] or snippets):
+                try:
+                    sp, src = await summarize_selling_points(result, snippets, settings)
+                    result["selling_points"] = sp
+                    result["memo_source"] = src
+                except Exception:  # noqa: BLE001
+                    result["selling_points"] = build_selling_points_fallback(result, snippets)
+                    result["memo_source"] = "html"
+            # v1.4.0: 사진이 있으면 비전 API 로 실제 내용 기반 분류(키가 있을 때만)
+            if photos and not block and flow_helper.available_llm_provider(settings or {}):
+                result["classify"] = await classify_photos_vision(project_dir, photos, settings)
+                result["photos"] = photos
             if block:
                 result.update(
                     status="blocked", blocked=True,
@@ -459,9 +806,8 @@ def upload_photo(filename: str, data: bytes, project_dir: Path, order: int) -> d
     if len(data) > 30 * 1024 * 1024:
         raise AnalyzeError("사진 한 장은 30MB 이하만 업로드할 수 있습니다.")
     rel, name = save_image_bytes(data, project_dir, filename)
+    # v1.4.0: 파일명 단서가 없으면 억지로 3-2-2 배정하지 않고 기타(미분류)로 둔다
     tag = guess_tag(name)
-    if tag == "기타":
-        tag = next_tag_by_pattern(max(order - 1, 0))
     return make_photo(rel, name, tag=tag, order=order, selected=True, added_by="upload")
 
 
@@ -501,8 +847,6 @@ def upload_video(filename: str, data: bytes, project_dir: Path, order: int) -> d
     thumb_ok = extract_video_thumb(out, project_dir / thumb_rel)
     name = _clean_filename(filename)
     tag = guess_tag(name)
-    if tag == "기타":
-        tag = next_tag_by_pattern(max(order - 1, 0))
     src_dur = float(info.get("duration") or 0.0)
     ph = make_photo(rel, name, tag=tag, order=order, selected=True, added_by="upload",
                     kind="video", thumb=thumb_rel if thumb_ok else "", effect="none",

@@ -1,4 +1,4 @@
-# 🎬 AI 여행 쇼츠 스튜디오 (`travel-shorts-studio`) — v1.3.0
+# 🎬 AI 여행 쇼츠 스튜디오 (`travel-shorts-studio`) — v1.4.0
 
 유튜브 여행 쇼츠 제작 흐름을 5단계 작업실로 옮긴 **로컬 풀스택 웹앱**입니다.
 **API 키 없이 무료로 바로 테스트**할 수 있고(ffmpeg + Edge-TTS + 내장 대본 공식), 원하면 **Google Veo · Kling · Runway · OpenAI · Gemini** 유료 API 키를 연결해 AI 생성으로 전환할 수 있습니다.
@@ -13,7 +13,27 @@
 
 ---
 
-## 🆕 v1.3.0 — Gemini 3.5 수정 · 빈 화면 시작 · 영상 퀄리티 부스터
+## 🆕 v1.4.0 — 드래그 순서 변경 · 리뷰 소구점 · Google Flow 연동 · 대본 버튼 복구
+
+1. **사진·동영상 드래그 앤 드롭 순서 변경 (분석실 + 사진방)**
+   - 분석실 **분석 결과 썸네일 그리드**와 사진방 **사진 카드 그리드** 모두에서 카드를 마우스로 끌어다 놓아 순서를 바꿀 수 있습니다(`draggable="true"`, `dragstart`/`dragover`/`drop`, `⠿` 드래그 핸들).
+   - 순서를 바꾸면 즉시 `POST /api/projects/{pid}/photos/reorder` (`{"photo_ids": [...]}`)로 서버에 저장되고 `order` 순번이 1..N으로 갱신됩니다. 음성 생성 후 순서가 바뀌면 기존 타임라인은 오래된 상태(`tts.stale`)로 표시됩니다.
+2. **분석실 리뷰·소구점 자동 추출 & AI 비전 사진 분류**
+   - 숙소 URL 분석 시 `og:description`, JSON-LD `description`/`review`/`aggregateRating`, 본문의 리뷰·후기·특징 문구를 `review_snippets`로 수집합니다.
+   - 설정에 OpenAI 또는 Gemini 키가 있으면 리뷰·소개를 요약해 `memo`(숙소 특징 메모)에 **핵심 소구점 3~5줄**을 자동으로 채웁니다. 키가 없으면 HTML에서 추출한 특징·리뷰 문구를 깔끔하게 조합(`• ...`)해 채웁니다. 사용자가 직접 쓴 메모는 덮어쓰지 않습니다.
+   - OpenAI/Gemini **비전 API**로 수집·업로드된 사진을 한 번에 분석해 `category`(`water`/`room`/`signature`/`other` → `tag` 물/객실/시그니처/기타), `scene_type`, `caption_hint`를 실제 사진 내용에 맞게 분류합니다. **키가 없을 때는 3-2-2로 억지 배정하지 않고**, URL·파일명에 명확한 단서가 있을 때만 분류하며 나머지는 `기타`(미분류)로 둡니다.
+3. **Google Flow(Veo) 프롬프트 자동 생성 + 결과 동영상(.mp4) 컷별 연결**
+   - 사진방 카드와 영상실 컷 카드에 **`✨ Flow 프롬프트 생성`** · **`📋 프롬프트 복사`** · **`🎬 Flow 영상 연결 (.mp4)`** 버튼이 추가됐고, 상단에 **`✨ 전체 컷 Google Flow 프롬프트 일괄 생성`** 버튼이 있습니다.
+   - OpenAI GPT / Gemini(`gemini-3.5-flash-lite` 폴백 포함) 비전 API가 해당 컷 이미지를 보고 **Google Flow Image-to-Video 에 바로 붙여넣는 영문 모션 프롬프트**(피사체 움직임, 물결·빛·커튼·김 움직임, 시네마틱 카메라 무빙, 9:16 세로 구도)를 만들어 컷(`flow_prompt`)에 저장합니다. 키가 없으면 `scene_type`·`caption_hint` 기반 기본 영문 프롬프트와 키 연결 안내를 함께 보여 줍니다.
+   - `POST /api/projects/{pid}/photos/{photo_id}/attach-video`로 Flow에서 받은 `.mp4`/`.mov`를 올리면 해당 컷에 `flow_video_path`가 연결됩니다(원본 사진 보존). `video_engine.render_clip`·`composer`가 그 실제 Flow 영상을 **9:16 1080×1920 세로 크롭·트리밍**해 최종 영상에 이어 붙입니다(`GET`은 프로젝트 응답에 `flow_video_url`로 노출, `DELETE`로 연결 해제).
+4. **대본실 GPT / Gemini / 무료 버튼 명시적 복구 + 동영상 장면 기반 자막 생성**
+   - 대본실 상단에 **`🤖 OpenAI GPT로 대본 생성`** · **`✨ Gemini로 대본 생성`** · **`📝 무료 공식으로 생성`** 버튼 3개가 항상 한눈에 보이게 배치됐습니다(키 미설정 시 🔒 표시, 누르면 설정 안내).
+   - `script_engine.py` LLM 대본 생성 시 동영상 클립·Flow 영상 연결 컷은 썸네일뿐 아니라 **그 동영상의 앞/중간 프레임 2장**을 ffmpeg로 추출해 비전 API에 함께 전달함으로써 실제 움직이는 장면에 맞는 자막·대본을 생성합니다.
+   - 정적 자산 캐시 버스팅 `?v=1.4.0`, `app.__version__ = "1.4.0"`, 신규 모듈 `app/flow_helper.py`.
+
+---
+
+## 🕘 v1.3.0 — Gemini 3.5 수정 · 빈 화면 시작 · 영상 퀄리티 부스터
 
 1. **Gemini API 404 오류 해결** — Google AI Studio 신규 키에서 `gemini-2.5-flash`가 HTTP 404(`is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite`)를 반환하던 문제를 고쳤습니다. 기본 `gemini_model`을 **`gemini-3.5-flash-lite`** 로 변경하고, 설정 모달의 모델 placeholder·안내를 업데이트했습니다. `script_engine.py` 는 설정 모델이 HTTP 404를 반환하면 **`gemini-3.5-flash-lite` → `gemini-2.5-flash` → `gemini-2.0-flash`** 후보를 순서대로 자동 폴백 재시도합니다(응답의 `model` 필드에 실제 사용한 모델 기록).
 2. **초기 화면을 깨끗한 빈 분석실로** — 앱을 열면 마지막 프로젝트를 자동 복원하거나 큰 샘플 배너를 띄우지 않고, **숙소 URL 입력 · 숙소 특징 메모 · 사진/동영상 드래그앤드롭 업로드**가 바로 가능한 빈 분석실에서 시작합니다. 기존 프로젝트는 우측 상단 **🗂️ 완성 보관함**에서 언제든 열고, 샘플 데모는 보관함 안의 작은 **✨ 샘플 데모** 버튼으로만 최소화했습니다. 분석실·사진방에는 **“💡 추천 공식: 물·수영장 3장 → 객실 2장 → 시그니처(뷰·조식·외관) 2장 (총 7~9컷)”** 글자 가이드만 깔끔하게 남겼습니다.
@@ -184,7 +204,8 @@ travel-shorts-studio/
 │  ├─ overlays.py         # Pillow: 사람 실루엣 · 안개 · 스파클 · 광고 배지
 │  ├─ video_engine.py     # 3단계: ffmpeg Ken Burns 클립 렌더러
 │  ├─ video_adapters.py   # Veo / Kling / Runway 어댑터
-│  ├─ script_engine.py    # 4단계: 백코치 공식 템플릿 + OpenAI/Gemini
+│  ├─ script_engine.py    # 4단계: 백코치 공식 템플릿 + OpenAI/Gemini (동영상 앞/중간 프레임 비전 입력)
+│  ├─ flow_helper.py      # v1.4.0: Google Flow(Veo) 프롬프트 생성 + 비전 분류·리뷰 요약 공용 LLM 호출
 │  ├─ tts_engine.py       # 4단계: edge-tts 문장별 합성 · silenceremove · cue 타이밍
 │  ├─ subtitles.py        # 한 줄 자막 분할 · SRT/ASS 작성 · 컷 포인트 태그 ASS
 │  ├─ composer.py         # 5단계: 리드미컬 xfade + 동기화 타임라인 + ASS 자막/태그 + 광고 배지
@@ -202,6 +223,7 @@ travel-shorts-studio/
 project.json        프로젝트 상태(분석·사진 옵션·대본·TTS·클립·완성본 메타)
 source/             수집·업로드 사진(JPEG 정규화)
 clips/clip_XX.mp4   영상 클립 (2.5~3.5초, 1080×1920)
+flow/               v1.4.0 Google Flow 결과 동영상 연결 파일 + 썸네일
 audio/voice.wav     TTS 합성 음성 (44.1kHz) · voice_preview.mp3
 subs/subtitles.srt  · subtitles.ass   한 줄 자막 파일
 output/final.mp4    최종 완성본 · badge_ad.png(광고 배지) · hook_banner.png(오프닝 훅 배너)
@@ -224,6 +246,11 @@ fonts/              ASS 자막 번인용 폰트 복사본
 | POST | `/api/projects/{id}/upload` | `multipart: files[], memo` 사진 + 동영상 클립(.mp4/.mov/.webm) 다중 업로드 |
 | DELETE | `/api/projects/{id}/photos/{photo_id}` | 분석실·사진방 사진/동영상 클립 즉시 삭제(파일·연결 클립·대본 연결 정리) |
 | PATCH | `/api/projects/{id}/photos` | 사진 순서·선택·태그·장면 태그(`scene_type`)·컷 한 줄 메모(`caption_hint`)·컷별 엔진(`clip_engine`)·무빙·효과·사람·제외·길이 저장 (+ 메모) |
+| POST | `/api/projects/{id}/photos/reorder` | `{photo_ids: [...]}` 드래그로 바뀐 사진·동영상 순서를 즉시 저장(`order` 1..N 갱신) |
+| POST | `/api/projects/{id}/photos/{photo_id}/flow-prompt` | 컷 1개 Google Flow(Veo) 영문 모션 프롬프트 생성(`flow_prompt`, 키 없으면 기본 템플릿 + 안내) |
+| POST | `/api/projects/{id}/flow-prompts` | `{photo_ids?: [...]}` 전체(또는 선택) 컷 Google Flow 프롬프트 일괄 생성 |
+| POST | `/api/projects/{id}/photos/{photo_id}/attach-video` | `multipart: file` Google Flow 결과 동영상(.mp4/.mov/.webm)을 해당 컷에 연결(`flow_video_path`, 원본 사진 보존) |
+| DELETE | `/api/projects/{id}/photos/{photo_id}/attach-video` | 해당 컷의 Flow 영상 연결 해제 |
 | POST | `/api/projects/{id}/photos/confirm` | 선택 검증(최대 9컷, 최소 3컷) 후 영상 단계로 |
 | POST | `/api/projects/{id}/video/generate` | `{provider}` 무료 클립 생성 / 유료 어댑터 호출 |
 | POST | `/api/projects/{id}/script/generate` | `{provider, hook_style?}` 대본·훅 타이틀·플랫폼 캡션 생성(free/openai/gemini) |
@@ -248,7 +275,7 @@ fonts/              ASS 자막 번인용 폰트 복사본
 - **자막 글자가 네모(□)로 보여요** → `assets/fonts/NotoSansKR-Bold.otf` 파일이 있는지 확인하세요. (없으면 OS 기본 한글 폰트로 대체 시도)
 - **최종 합성이 느려요** → 1080×1920 30fps x264 인코딩이라 7~8컷 기준 대략 40~60초 걸립니다(4코어 기준).
 - **`gemini-2.5-flash` 에서 HTTP 404가 나요** → 신규 Google AI Studio 키는 구 모델을 막아 두었습니다. 기본값 `gemini-3.5-flash-lite` 를 쓰거나, 자동 폴백(3.5-flash-lite → 2.5-flash → 2.0-flash)이 동작하도록 업데이트된 v1.3.0 이상을 사용하세요.
-- **브라우저에 `Not Found`가 떠요** → 8000 포트에 구버전 서버가 떠 있을 수 있습니다. `run.bat` 을 다시 실행하면 빈 포트(8001…)로 자동 전환되고, 페이지 캐시는 `?v=1.3.0` 버전 쿼리로 함께 갱신됩니다.
+- **브라우저에 `Not Found`가 떠요** → 8000 포트에 구버전 서버가 떠 있을 수 있습니다. `run.bat` 을 다시 실행하면 빈 포트(8001…)로 자동 전환되고, 페이지 캐시는 `?v=1.4.0` 버전 쿼리로 함께 갱신됩니다.
 - **“선택한 컷(개수·순서)이 음성 생성 이후 바뀌었습니다”** → 사진 선택·순서를 바꾼 뒤에는 대본실에서 **[음성·자막 생성]** 을 다시 실행해 컷 타임라인을 새로 만들어 주세요.
 - **Windows에서 `python` 이 없대요** → 이제 `run.bat` 이 알아서 폴더 내부 `.python\`에 포터블 Python 3.12를 내려받아 구성합니다. 자동 설치가 실패하면 인터넷 연결(python.org · bootstrap.pypa.io 접속 가능 여부)을 확인하거나 python.org 설치 시 "Add python.exe to PATH" 를 체크해 주세요. `.python` 폴더를 지우면 다음 실행 때 다시 설치됩니다.
 - **저장된 데이터 초기화** → 앱 종료 후 `data/` 폴더를 지우면 됩니다(프로젝트·설정 모두 초기화).

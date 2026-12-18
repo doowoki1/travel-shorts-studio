@@ -24,6 +24,7 @@
   const VIDEO_ACCEPT = '.mp4,.mov,.webm,video/mp4,video/quicktime,video/webm';
   const isVideoFile = (f) => /\.(mp4|mov|webm)$/i.test(f.name || '') || /^video\/(mp4|quicktime|webm)$/i.test(f.type || '');
   const isVideoPhoto = (ph) => ph && ph.kind === 'video';
+  const isFlowVideo = (ph) => Boolean(ph && ph.flow_video_url);
   const TYPE_LABELS = { hook: '① 훅', body: '② 본문', cta: '③ CTA' };
   const STAGE_LABELS = Object.fromEntries(STAGES.map((s) => [s.id, s.label]));
 
@@ -337,7 +338,7 @@
       <div class="card-head">
         <div>
           <h2 class="card-title">📋 분석 결과 <span class="count-pill">${photoCountLabel(photos)}</span></h2>
-          <p class="card-sub">이 정보가 4단계 대본의 재료가 됩니다 · 사진은 우측 상단 ✕ 로 바로 삭제할 수 있어요</p>
+          <p class="card-sub">이 정보가 4단계 대본의 재료가 됩니다 · 사진은 ⠿ 드래그로 순서 변경, 우측 상단 ✕ 로 바로 삭제할 수 있어요</p>
         </div>
         ${photos.length ? `<button class="btn primary big" data-action="go-step" data-stage="photos">사진방으로 →</button>` : `<span class="hint">사진을 분석하거나 업로드해 주세요</span>`}
       </div>
@@ -347,12 +348,15 @@
         <div class="meta-row"><span class="k">소개</span><span class="v">${esc(a.description || '-')}</span></div>
         <div class="meta-row"><span class="k">특징 메모</span><span class="v">${esc(a.memo || '-')}</span></div>
         <div class="meta-row"><span class="k">지역 추정</span><span class="v">${a.region ? `<span class="tag tag-물">${esc(a.region)}</span>` : `<span style="color:var(--muted)">미상 — 메모에 지역명을 적으면 CTA에 반영돼요</span>`}</span></div>
+        ${(a.memo_source) ? `<div class="meta-row"><span class="k">소구점 출처</span><span class="v">${a.memo_source === 'openai' ? '🤖 OpenAI GPT가 리뷰·소개를 요약' : a.memo_source === 'gemini' ? '✨ Gemini가 리뷰·소개를 요약' : '📝 페이지의 특징·리뷰 문구로 자동 조합'}</span></div>` : ''}
       </div>
-      ${photos.length ? `<div style="margin-top:16px"><div class="field-label">수집·업로드된 사진·동영상 ${photos.length}개 <span class="hint tiny" style="display:inline;font-weight:600">— ✕ 를 누르면 즉시 삭제됩니다</span></div>
-        <div class="thumbs-row">${photos.slice(0, 24).map((ph) => `<div class="thumb ${isVideoPhoto(ph) ? 'is-video' : ''}">
-          <img src="${ph.url}" alt="" loading="lazy">
+      ${(a.review_snippets && a.review_snippets.length) ? `<details class="review-snippets"><summary>📝 페이지에서 수집한 리뷰·특징 문구 <b>${a.review_snippets.length}개</b></summary><ul>${a.review_snippets.slice(0, 12).map((s) => `<li>${esc(s)}</li>`).join('')}</ul></details>` : ''}
+      ${photos.length ? `<div style="margin-top:16px"><div class="field-label">수집·업로드된 사진·동영상 ${photos.length}개 <span class="hint tiny" style="display:inline;font-weight:600">— ⠿ 카드를 드래그해서 순서를 바꾸면 즉시 저장 · ✕ 를 누르면 즉시 삭제됩니다</span></div>
+        <div class="thumbs-row" id="analysis-thumbs">${photos.map((ph, i) => `<div class="thumb ${isVideoPhoto(ph) ? 'is-video' : ''}" draggable="true" data-photo-id="${ph.id}" data-analysis-thumb="1" title="⠿ 드래그해서 순서 변경">
+          <img src="${ph.url}" alt="" loading="lazy" draggable="false">
           ${isVideoPhoto(ph) ? '<span class="media-badge">🎬 동영상</span>' : ''}
-          <span class="tag tag-${esc(ph.tag)}">${esc(ph.tag)}</span>
+          <span class="tag tag-${esc(ph.tag)}">${esc(ph.tag === '기타' && !ph.ai_classified ? '미분류' : ph.tag)}</span>
+          <span class="thumb-order" title="⠿ 드래그해서 순서 변경">⠿ #${i + 1}</span>
           <button class="thumb-del" data-action="delete-photo" data-id="${ph.id}" title="${esc(ph.name || '')} 삭제" aria-label="사진 삭제">✕</button>
         </div>`).join('')}</div>
       </div>` : ''}
@@ -427,6 +431,7 @@
       </div>
       <div class="btn-row">
         <button class="btn" data-action="go-step" data-stage="analysis">← 분석실</button>
+        <button class="btn coral" data-action="flow-prompts-all" title="Google Flow(Veo) Image-to-Video 에 바로 붙여넣을 영문 모션 프롬프트를 전체 컷에 만듭니다">✨ 전체 컷 Google Flow 프롬프트 일괄 생성</button>
         <button class="btn primary big" data-action="confirm-photos" ${total ? '' : 'disabled'}>확정하고 영상·대본 만들기 →</button>
       </div>
     </div>
@@ -446,6 +451,32 @@
     `;
   }
 
+  // v1.4.0 Google Flow 프롬프트 생성 · 복사 · 결과 동영상(.mp4) 연결 컨트롤 (사진방 카드·영상실 컷 공용)
+  function flowControls(ph) {
+    const hasPrompt = Boolean(ph.flow_prompt);
+    const hasFlow = Boolean(ph.flow_video_url);
+    const srcLabel = { openai: '🤖 OpenAI GPT', gemini: '✨ Gemini', template: '기본 템플릿', 'template-fallback': '기본 템플릿(대체)' }[ph.flow_prompt_source] || '';
+    return `<div class="flow-box">
+      <div class="flow-head">
+        <b>✨ Google Flow 프롬프트</b>
+        ${hasPrompt ? `<span class="flow-src">${esc(srcLabel)}</span>` : `<span class="hint tiny" style="margin:0">Google Flow(Veo) Image-to-Video 에 바로 붙여넣기</span>`}
+      </div>
+      ${hasPrompt ? `<textarea class="input flow-prompt-text" rows="3" readonly data-flow-text="${ph.id}" title="클릭해서 전체 선택 → 📋 프롬프트 복사">${esc(ph.flow_prompt)}</textarea>` : ''}
+      ${ph.flow_prompt_notice ? `<p class="hint tiny flow-notice">${esc(ph.flow_prompt_notice)}</p>` : ''}
+      <div class="btn-row flow-btns">
+        <button class="btn sm" data-action="flow-prompt" data-id="${ph.id}">${hasPrompt ? '🔄 프롬프트 다시 생성' : '✨ Flow 프롬프트 생성'}</button>
+        ${hasPrompt ? `<button class="btn sm" data-action="copy-flow-prompt" data-id="${ph.id}">📋 프롬프트 복사</button>` : ''}
+        <button class="btn sm coral" data-action="pick-flow-video" data-id="${ph.id}">🎬 Flow 영상 연결 (.mp4)</button>
+        ${hasFlow ? `<button class="btn sm danger" data-action="detach-flow-video" data-id="${ph.id}">연결 해제</button>` : ''}
+        <input type="file" class="flow-video-input" data-flow-video="${ph.id}" accept=".mp4,.mov,.webm,video/mp4,video/quicktime" hidden>
+      </div>
+      ${hasFlow ? `<div class="flow-video-attached">
+        <video src="${ph.flow_video_url}" poster="${ph.flow_video_thumb_url || ''}" muted loop playsinline preload="metadata" controls></video>
+        <div class="hint tiny" style="margin:0">✅ Flow 영상 연결됨 · ${Number(ph.flow_video_duration || 0).toFixed(1)}초${ph.flow_video_name ? ' · ' + esc(ph.flow_video_name) : ''} — 영상 생성·최종 합성 때 이 영상을 9:16 세로 크롭·트리밍해서 이어 붙여요.</div>
+      </div>` : ''}
+    </div>`;
+  }
+
   function photoCard(ph, idx, total) {
     const sel = ph.selected && !ph.excluded;
     const dur = Number(ph.duration) || 3.0;
@@ -458,6 +489,7 @@
         ${video && ph.video_url
           ? `<video src="${ph.video_url}" muted loop playsinline preload="metadata" poster="${ph.url}" title="동영상 클립 미리보기 (마우스를 올리면 재생)"></video>`
           : `<img src="${ph.url}" alt="${esc(ph.name)}" loading="lazy">`}
+        ${ph.flow_video_url ? '<span class="flow-chip" title="Google Flow 결과 영상이 이 컷에 연결됨">🎬 Flow 영상 연결</span>' : ''}
         <div class="pc-top">
           <label class="pc-check" title="이 컷 선택"><input type="checkbox" data-action="toggle-select" ${sel ? 'checked' : ''} ${ph.excluded ? 'disabled' : ''}></label>
           <span class="order-badge">#${idx + 1}</span>
@@ -490,6 +522,7 @@
           <button class="toggle-btn exclude ${ph.excluded ? 'on' : ''}" data-action="toggle-exclude">${ph.excluded ? '↩ 복구' : '✂ 이 컷 제외'}</button>
         </div>
         ${(!video && ph.people) ? '<p class="hint tiny">무료 데모: 자연스러운 커플 실루엣 오버레이로 합성돼요. 유료 이미지 편집 API를 연결하면 자연스러운 인물 합성으로 바뀝니다.</p>' : ''}
+        ${flowControls(ph)}
       </div>
     </article>`;
   }
@@ -519,6 +552,7 @@
             return `<option value="${id}" ${cur === id ? 'selected' : ''}>${esc(label)}${locked ? ' 🔒 키 필요' : ''}</option>`;
           }).join('')}
         </select>
+        <div class="cut-flow-wrap">${flowControls(ph)}</div>
       </div>`;
     };
     return `
@@ -556,8 +590,10 @@
           <h2 class="card-title">🎛️ 컷별 영상 엔진 선택 <span class="count-pill">${cuts.length}컷</span></h2>
           <p class="card-sub">위 “영상 엔진”은 <b>자동</b>으로 둔 컷에만 적용됩니다. 컷마다 무료 / 유료 AI를 따로 고를 수 있어요.</p>
         </div>
+        <button class="btn coral" data-action="flow-prompts-all" title="Google Flow(Veo) Image-to-Video 에 바로 붙여넣을 영문 모션 프롬프트를 전체 컷에 만듭니다">✨ 전체 컷 Google Flow 프롬프트 일괄 생성</button>
       </div>
       <div class="banner info" style="margin-bottom:12px"><span>💡</span><div><b>비용 절약 팁:</b> 1~2번 오프닝 컷만 유료 AI 영상(Kling/Veo)으로 생성하고, 나머지 컷은 무료로 두면 비용은 1/4로 줄고 클릭률은 확 올라가요</div></div>
+      <div class="banner info" style="margin-bottom:12px"><span>🎬</span><div><b>Google Flow(Veo)로 만든 컷:</b> 각 컷의 <b>✨ Flow 프롬프트 생성</b> → <b>📋 프롬프트 복사</b> → Google Flow에 그 컷 이미지를 넣고 프롬프트를 붙여넣어 영상을 생성한 뒤, <b>🎬 Flow 영상 연결 (.mp4)</b>로 이 컷에 올리면 영상 생성·최종 합성 때 원본 사진 대신 그 영상을 9:16 세로 크롭·트리밍해서 이어 붙여요.</div></div>
       ${cuts.length ? `<div class="cut-engine-list">${cuts.map(cutEngineRow).join('')}</div>` : `<p class="hint">선택한 컷이 없습니다. 사진방에서 7~9컷을 선택해 주세요.</p>`}
     </section>
 
@@ -610,6 +646,7 @@
     const t = p.tts || {};
     const lines = s.lines || [];
     const providers = (state.settings && state.settings.providers && state.settings.providers.llm) || {};
+    const llmProv = providers;
     const selected = state.scriptProvider || s.provider || 'free';
     const voices = (state.settings && state.settings.voices) || [];
     const cues = t.cues || [];
@@ -633,6 +670,21 @@
         <p>훅 스타일 5종을 고르면 오프닝 타이틀·3단계 대본·CTA·플랫폼 캡션이 새로 생성됩니다. 문장은 자유롭게 고친 뒤 음성과 자막을 입혀요.</p>
       </div>
     </div>
+
+    <section class="card script-gen-bar">
+      <div class="card-head" style="margin-bottom:10px">
+        <div>
+          <h2 class="card-title">✍️ 대본 생성 엔진</h2>
+          <p class="card-sub">버튼을 누르면 그 엔진으로 대본을 바로 새로 씁니다 · OpenAI/Gemini 는 선택한 컷 사진과 <b>동영상·Flow 영상의 앞/중간 프레임</b>을 직접 보고 화면과 일치하는 자막을 써요</p>
+        </div>
+      </div>
+      <div class="script-gen-btns">
+        <button class="btn primary big" data-action="gen-script-provider" data-provider="openai">🤖 OpenAI GPT로 대본 생성${llmProv.openai && llmProv.openai.available ? '' : ' 🔒'}</button>
+        <button class="btn coral big" data-action="gen-script-provider" data-provider="gemini">✨ Gemini로 대본 생성${llmProv.gemini && llmProv.gemini.available ? '' : ' 🔒'}</button>
+        <button class="btn big" data-action="gen-script-provider" data-provider="free">📝 무료 공식으로 생성</button>
+      </div>
+      <p class="hint tiny" style="margin:8px 0 0">🔒 표시는 설정에 해당 API 키가 아직 없다는 뜻 — 누르면 설정 화면을 열어 드려요. 현재 선택된 대본 엔진: <b>${esc((llmProv[selected] && llmProv[selected].label) || selected)}</b></p>
+    </section>
 
     <div class="script-layout">
       <section class="card">
@@ -1182,6 +1234,89 @@
     render();
   }
 
+  // ---- v1.4.0: 드래그 순서 변경 즉시 저장 (POST /photos/reorder)
+  async function reorderPhotos(photoIds) {
+    const p = state.project;
+    if (!p || !photoIds || !photoIds.length) return;
+    try {
+      const r = await api(`/api/projects/${p.id}/photos/reorder`, { method: 'POST', json: { photo_ids: photoIds } });
+      updateProject(r.project);
+      render();
+    } catch (e) { toast('순서 저장 실패: ' + e.message, 'error', 5000); }
+  }
+
+  function photoById(id) {
+    return (state.project && (state.project.photos || []).find((x) => x.id === id)) || null;
+  }
+
+  // ---- v1.4.0: Google Flow 프롬프트 생성 · 복사 · 결과 동영상 연결
+  async function generateFlowPrompt(photoId) {
+    const p = state.project;
+    if (!p || !photoId) return;
+    await withBusy('이 컷 이미지를 보고 Google Flow 프롬프트를 만들고 있어요…', async () => {
+      try {
+        const r = await api(`/api/projects/${p.id}/photos/${photoId}/flow-prompt`, { method: 'POST' });
+        updateProject(r.project);
+        if (r.notice) toast(`✨ Flow 프롬프트 생성 · ${r.notice}`, 'info', 6500);
+        else toast('✨ Google Flow 프롬프트를 만들었어요. 📋 프롬프트 복사로 바로 붙여넣으세요.', 'success', 4000);
+      } catch (e) { toast(e.message, 'error', 6500); }
+    });
+    render();
+  }
+
+  async function generateFlowPromptsAll() {
+    const p = state.project;
+    if (!p) return;
+    const sel = selectedPhotos().map((x) => x.id);
+    const all = (p.photos || []).map((x) => x.id);
+    const ids = sel.length ? sel : all;
+    if (!ids.length) { toast('먼저 사진을 추가해 주세요.', 'warn'); return; }
+    await withBusy(`선택한 ${ids.length}개 컷의 Google Flow 프롬프트를 만들고 있어요…`, async () => {
+      try {
+        const r = await api(`/api/projects/${p.id}/flow-prompts`, { method: 'POST', json: { photo_ids: ids } });
+        updateProject(r.project);
+        if (r.notice) toast(`✨ ${r.count}개 컷 Flow 프롬프트 생성 완료 · ${r.notice}`, 'info', 7000);
+        else toast(`✨ ${r.count}개 컷의 Google Flow 프롬프트를 만들었어요.`, 'success', 4200);
+      } catch (e) { toast(e.message, 'error', 6500); }
+    });
+    render();
+  }
+
+  function copyFlowPrompt(photoId) {
+    const ph = photoById(photoId);
+    if (!ph || !ph.flow_prompt) { toast('먼저 ✨ Flow 프롬프트 생성을 해 주세요.', 'warn'); return; }
+    copyText(ph.flow_prompt, '📋 Google Flow 프롬프트가 복사되었습니다. Google Flow에 붙여넣으세요.');
+  }
+
+  async function attachFlowVideo(photoId, file) {
+    const p = state.project;
+    if (!p || !photoId || !file) return;
+    if (!/\.(mp4|mov|webm)$/i.test(file.name || '') && !/^video\/(mp4|quicktime|webm)$/i.test(file.type || '')) {
+      toast('Flow 영상은 .mp4 / .mov / .webm 파일만 연결할 수 있어요.', 'warn'); return;
+    }
+    showBusy('Flow 영상을 이 컷에 연결하고 있어요…');
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const r = await api(`/api/projects/${p.id}/photos/${photoId}/attach-video`, { method: 'POST', form: fd });
+      updateProject(r.project);
+      toast(`🎬 Flow 영상 연결 완료 (${Number(r.duration || 0).toFixed(1)}초) — 영상 생성·최종 합성 때 이 영상으로 9:16 세로 크롭·트리밍돼요.`, 'success', 4600);
+    } catch (e) { toast(e.message, 'error', 6500); }
+    finally { hideBusy(); }
+    render();
+  }
+
+  async function detachFlowVideo(photoId) {
+    const p = state.project;
+    if (!p || !photoId) return;
+    try {
+      const r = await api(`/api/projects/${p.id}/photos/${photoId}/attach-video`, { method: 'DELETE' });
+      updateProject(r.project);
+      toast('Flow 영상 연결을 해제했어요. 원본 사진은 그대로 유지됩니다.', 'success', 3000);
+    } catch (e) { toast(e.message, 'error'); }
+    render();
+  }
+
   async function saveMemo() {
     const memoEl = $('#memo-input');
     const memo = memoEl ? memoEl.value : '';
@@ -1324,18 +1459,34 @@
   }
 
   async function regenerateScript() {
+    return generateScriptWith(state.scriptProvider || 'free');
+  }
+
+  async function generateScriptWith(provider) {
     const p = state.project;
     if (!p) return;
-    const provider = state.scriptProvider || 'free';
-    const info = state.settings.providers.llm[provider];
-    if (info && !info.available) { toast('이 대본 엔진은 API 키가 필요해요. 설정에서 키를 입력해 주세요.', 'warn'); return; }
+    const llm = (state.settings && state.settings.providers && state.settings.providers.llm) || {};
+    const info = llm[provider];
+    if (info && !info.available) {
+      const req = (info.requires || []).map((k) => (state.settings.keys[k] && state.settings.keys[k].label) || k).join(', ');
+      toast(`🔒 ${info.label} 대본 생성에는 API 키가 필요해요: ${req} — 설정 화면에서 입력해 주세요.`, 'warn', 5500);
+      openSettings();
+      return;
+    }
+    state.scriptProvider = provider;
     const hookStyle = (p.script && p.script.hook_style) || 'curiosity';
-    await withBusy(provider === 'free' ? '선택한 훅 스타일로 대본을 쓰고 있어요…' : 'LLM이 대본을 쓰고 있어요…', async () => {
+    const busyMsg = provider === 'openai'
+      ? '🤖 OpenAI GPT가 사진·동영상 프레임을 보고 대본을 쓰고 있어요…'
+      : provider === 'gemini'
+        ? '✨ Gemini가 사진·동영상 프레임을 보고 대본을 쓰고 있어요…'
+        : '📝 무료 공식으로 대본을 쓰고 있어요…';
+    await withBusy(busyMsg, async () => {
       try {
         const r = await api(`/api/projects/${p.id}/script/generate`, { method: 'POST', json: { provider, hook_style: hookStyle } });
         updateProject(r.project);
-        toast(`✍️ 대본 ${(r.project.script.lines || []).length}줄을 생성했어요.`, 'success');
-      } catch (e) { toast(e.message, 'error', 6000); }
+        const nm = provider === 'openai' ? 'OpenAI GPT' : provider === 'gemini' ? 'Gemini' : '무료 공식';
+        toast(`✍️ ${nm}으로 대본 ${(r.project.script.lines || []).length}줄을 생성했어요.`, 'success');
+      } catch (e) { toast(e.message, 'error', 6500); }
     });
     render();
   }
@@ -1557,6 +1708,16 @@
       }
       case 'save-memo': saveMemo(); return;
       case 'delete-photo': deletePhoto(el.dataset.id); return;
+      case 'flow-prompt': generateFlowPrompt(el.dataset.id); return;
+      case 'flow-prompts-all': generateFlowPromptsAll(); return;
+      case 'copy-flow-prompt': copyFlowPrompt(el.dataset.id); return;
+      case 'pick-flow-video': {
+        const inp = document.querySelector(`.flow-video-input[data-flow-video="${el.dataset.id}"]`);
+        if (inp) inp.click();
+        return;
+      }
+      case 'detach-flow-video': detachFlowVideo(el.dataset.id); return;
+      case 'gen-script-provider': generateScriptWith(el.dataset.provider); return;
       case 'confirm-photos': confirmAndGenerate(); return;
       case 'toggle-people': {
         const ph = state.project.photos.find((x) => x.id === pid);
@@ -1680,6 +1841,13 @@
     if (el.id === 'bgm-file-input') {
       await uploadBgmFile(el.files && el.files[0]);
       el.value = '';
+      return;
+    }
+    if (el.dataset && el.dataset.flowVideo) {
+      const f = el.files && el.files[0];
+      const pidFlow = el.dataset.flowVideo;
+      el.value = '';
+      if (f) await attachFlowVideo(pidFlow, f);
       return;
     }
     if (el.id === 'hook-title-enabled') {
@@ -1877,24 +2045,35 @@
     if (e.key === 'Enter' && e.target && e.target.id === 'url-input') { e.preventDefault(); analyzeUrl(); }
   }
 
-  // ---- drag & drop (photo reorder + file upload)
+  // ---- drag & drop (사진방 카드·분석실 썸네일 순서 변경 + 파일 업로드)
   function setupDragDrop() {
     const main = $('#main');
+    const dragCard = (t) => (t && t.closest ? (t.closest('.photo-card') || t.closest('.thumb[data-photo-id]')) : null);
+    const cardId = (el) => el.dataset.id || el.dataset.photoId || '';
+    const clearDrag = () => {
+      $$('.photo-card.dragging,.photo-card.drag-over,.thumb.dragging,.thumb.drag-over')
+        .forEach((c) => c.classList.remove('dragging', 'drag-over'));
+      $$('#dropzone.drag').forEach((c) => c.classList.remove('drag'));
+    };
     main.addEventListener('dragstart', (e) => {
-      const card = e.target.closest && e.target.closest('.photo-card');
+      const card = dragCard(e.target);
       if (!card) return;
-      if (e.target.closest('select,input,button,textarea')) { e.preventDefault(); return; }
-      state.dragId = card.dataset.id;
+      if (e.target.closest && e.target.closest('select,input,button,textarea,a')) { e.preventDefault(); return; }
+      // 파일 드래그(OS→브라우저)와 구분하기 위해 내부 카드 드래그만 처리
+      const id = cardId(card);
+      if (!id) return;
+      state.dragId = id;
       card.classList.add('dragging');
-      if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', state.dragId); }
+      if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', id); }
     });
     main.addEventListener('dragover', (e) => {
       const dz = e.target.closest && e.target.closest('#dropzone');
       if (dz) { e.preventDefault(); dz.classList.add('drag'); return; }
-      const card = e.target.closest && e.target.closest('.photo-card');
-      if (card && state.dragId && card.dataset.id !== state.dragId) {
+      const card = dragCard(e.target);
+      if (card && state.dragId && cardId(card) !== state.dragId) {
         e.preventDefault();
-        $$('.photo-card.drag-over').forEach((c) => c.classList.remove('drag-over'));
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        $$('.photo-card.drag-over,.thumb.drag-over').forEach((c) => c.classList.remove('drag-over'));
         card.classList.add('drag-over');
       }
     });
@@ -1906,20 +2085,22 @@
         if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) handleFiles(e.dataTransfer.files);
         return;
       }
-      const card = e.target.closest && e.target.closest('.photo-card');
+      const card = dragCard(e.target);
       if (card && state.dragId) {
         e.preventDefault();
         const moving = state.dragId;
         state.dragId = null;
-        $$('.photo-card.drag-over,.photo-card.dragging').forEach((c) => c.classList.remove('drag-over', 'dragging'));
-        if (card.dataset.id !== moving) {
-          movePhoto(moving, card.dataset.id);
+        clearDrag();
+        const targetId = cardId(card);
+        if (targetId && targetId !== moving) {
+          movePhoto(moving, targetId);
+          const ids = (state.project.photos || []).map((x) => x.id);
           render();
-          schedulePhotoSave();
+          reorderPhotos(ids); // POST /api/projects/{pid}/photos/reorder → 즉시 서버 저장
         }
         return;
       }
-      // 사진방 카드 밖에 드롭한 파일도 업로드로 처리 (사진 + 동영상 클립)
+      // 카드 밖에 드롭한 파일도 업로드로 처리 (사진 + 동영상 클립)
       const dropped = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
       if (dropped && (/^image\//.test(dropped.type || '') || isVideoFile(dropped))) {
         e.preventDefault();
@@ -1928,8 +2109,7 @@
     });
     main.addEventListener('dragend', () => {
       state.dragId = null;
-      $$('.photo-card.dragging,.photo-card.drag-over').forEach((c) => c.classList.remove('dragging', 'drag-over'));
-      $$('#dropzone.drag').forEach((c) => c.classList.remove('drag'));
+      clearDrag();
     });
     // 파일 드래그 시 브라우저가 사진을 열어버리지 않도록
     window.addEventListener('dragover', (e) => {

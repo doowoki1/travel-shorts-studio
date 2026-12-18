@@ -16,9 +16,9 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (__version__, analyzer, composer, config, overlays, script_engine, store, subtitles, tts_engine,
-               video_adapters, video_engine)
-from .ffmpeg_utils import FFmpegNotFoundError, find_ffmpeg, find_ffprobe
+from . import (__version__, analyzer, composer, config, flow_helper, overlays, script_engine, store, subtitles,
+               tts_engine, video_adapters, video_engine)
+from .ffmpeg_utils import FFmpegNotFoundError, find_ffmpeg, find_ffprobe, probe_media
 
 config.PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
 config.CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -52,6 +52,13 @@ def project_public(project: dict[str, Any]) -> dict[str, Any]:
         else:
             ph["url"] = _media_url(pid, ph.get("file"))
             ph["video_url"] = None
+        # v1.4.0: Google Flow 결과 동영상 연결 정보
+        if ph.get("flow_video_path"):
+            ph["flow_video_url"] = _media_url(pid, ph.get("flow_video_path"))
+            ph["flow_video_thumb_url"] = _media_url(pid, ph.get("flow_video_thumb") or ph.get("thumb") or ph.get("file"))
+        else:
+            ph["flow_video_url"] = None
+            ph["flow_video_thumb_url"] = None
     v = p.get("video") or {}
     for c in v.get("clips") or []:
         c["url"] = _media_url(pid, c.get("file"))
@@ -272,10 +279,12 @@ class AnalyzeRequest(BaseModel):
 async def api_analyze(pid: str, payload: AnalyzeRequest):
     p = _load(pid)
     project_dir = store.project_dir(pid)
+    settings = config.load_settings()
     if payload.memo is not None:
         p["analysis"]["memo"] = payload.memo.strip()[:2000]
     try:
-        res = await analyzer.analyze_url(payload.url, p["analysis"].get("memo", ""), project_dir)
+        res = await analyzer.analyze_url(payload.url, p["analysis"].get("memo", ""), project_dir,
+                                         settings=settings)
     except analyzer.AnalyzeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -296,6 +305,21 @@ async def api_analyze(pid: str, payload: AnalyzeRequest):
             a["description"] = res["description"]
         a["source"] = "url" if res.get("photos") else a.get("source")
         a["message"] = res.get("message") or ""
+        # v1.4.0: 리뷰·특징 문구 수집 + 핵심 소구점 3~5줄을 특징 메모에 자동 반영
+        if res.get("review_snippets") is not None:
+            a["review_snippets"] = (res.get("review_snippets") or [])[:20]
+        sp = (res.get("selling_points") or "").strip()
+        if sp:
+            prev_auto = str(a.get("_auto_memo") or "").strip()
+            cur_memo = str(a.get("memo") or "").strip()
+            a["auto_selling_points"] = sp
+            a["memo_source"] = res.get("memo_source") or "html"
+            # 사용자가 직접 적은 메모는 보존하고, 비어있거나 이전 자동 생성 메모면 새 소구점으로 교체
+            if not cur_memo or cur_memo == prev_auto:
+                a["memo"] = sp
+            a["_auto_memo"] = sp
+        if res.get("classify"):
+            a["classify"] = res["classify"]
         a["region"] = script_engine.detect_region(a)
         existing = p.get("photos") or []
         new_photos = res.get("photos") or []
@@ -320,6 +344,7 @@ def _default_title(pid: str) -> str:
 async def api_upload(pid: str, files: list[UploadFile] = File(...), memo: str | None = Form(default=None)):
     p = _load(pid)
     project_dir = store.project_dir(pid)
+    settings = config.load_settings()
     if memo is not None:
         p["analysis"]["memo"] = memo.strip()[:2000]
     photos = p.get("photos") or []
@@ -357,6 +382,13 @@ async def api_upload(pid: str, files: list[UploadFile] = File(...), memo: str | 
         a["message"] = f"{'·'.join(parts)}가 추가되었습니다. 사진방에서 순서와 컷 옵션을 정해 보세요."
         if not p["title"] or p["title"] == "새 여행 쇼츠":
             p["title"] = "여행 숙소 쇼츠"
+        # v1.4.0: 방금 올린 사진·동영상도 비전 API 로 실제 내용 기반 분류 (키가 있을 때만)
+        new_objs = photos[len(photos) - added:] if added else []
+        if new_objs and flow_helper.available_llm_provider(settings):
+            cls = await analyzer.classify_photos_vision(project_dir, new_objs, settings)
+            if cls.get("classified"):
+                a["classify"] = cls
+                a["message"] = (a["message"] + f" · AI가 사진 {cls['classified']}장을 분류했어요.")
         a["region"] = script_engine.detect_region(a)
         p["stage"] = "photos"
     store.save_project(p)
@@ -379,6 +411,172 @@ async def api_delete_photo(pid: str, photo_id: str):
         a["message"] = "남은 사진이 없습니다. 사진을 분석하거나 업로드해 주세요."
     store.save_project(p)
     return {"project": project_public(p), "deleted": photo_id}
+
+
+# --------------------------------------------------------------------------- #
+# v1.4.0: 드래그 순서 변경 · Google Flow 프롬프트 · Flow 결과 영상 연결
+# --------------------------------------------------------------------------- #
+class PhotoReorderRequest(BaseModel):
+    photo_ids: list[str]
+
+
+@app.post("/api/projects/{pid}/photos/reorder")
+async def api_reorder_photos(pid: str, payload: PhotoReorderRequest):
+    """드래그 앤 드롭으로 바뀐 사진·동영상 클립 순서를 즉시 서버에 저장한다."""
+    p = _load(pid)
+    valid = {ph.get("id") for ph in (p.get("photos") or [])}
+    ids = [str(x) for x in (payload.photo_ids or []) if str(x) in valid]
+    if not ids:
+        raise HTTPException(status_code=400, detail="순서를 바꿀 사진 ID가 없습니다.")
+    before_selected = [ph.get("id") for ph in composer.selected_photos(p)]
+    store.reorder_photos(p, ids)
+    after_selected = [ph.get("id") for ph in composer.selected_photos(p)]
+    if before_selected != after_selected and (p.get("tts") or {}).get("audio_file"):
+        p["tts"]["stale"] = True
+    store.save_project(p)
+    return {"project": project_public(p), "order": [ph.get("id") for ph in p.get("photos") or []]}
+
+
+def _find_photo(p: dict[str, Any], photo_id: str) -> dict[str, Any]:
+    ph = next((x for x in (p.get("photos") or []) if x.get("id") == photo_id), None)
+    if ph is None:
+        raise HTTPException(status_code=404, detail="사진을 찾을 수 없습니다.")
+    return ph
+
+
+def _safe_unlink_rel(project_dir: Path, rel: str | None) -> None:
+    if not rel:
+        return
+    try:
+        root = project_dir.resolve()
+        target = (project_dir / rel).resolve()
+        if root in target.parents and target.is_file():
+            target.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass
+
+
+@app.post("/api/projects/{pid}/photos/{photo_id}/attach-video")
+async def api_attach_flow_video(pid: str, photo_id: str, file: UploadFile = File(...)):
+    """Google Flow 결과 동영상(.mp4/.mov/.webm)을 해당 컷에 연결한다(원본 사진 보존)."""
+    p = _load(pid)
+    ph = _find_photo(p, photo_id)
+    name = file.filename or "flow.mp4"
+    ext = Path(name).suffix.lower()
+    if ext not in config.VIDEO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Flow 영상은 .mp4 / .mov / .webm 파일만 연결할 수 있습니다.")
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="빈 파일입니다.")
+    if len(data) > config.VIDEO_MAX_BYTES:
+        raise HTTPException(status_code=400, detail="Flow 영상은 120MB 이하만 연결할 수 있습니다.")
+    project_dir = store.project_dir(pid)
+    flow_dir = project_dir / "flow"
+    flow_dir.mkdir(parents=True, exist_ok=True)
+    # 기존에 연결돼 있던 Flow 영상 파일 정리
+    _safe_unlink_rel(project_dir, ph.get("flow_video_path"))
+    _safe_unlink_rel(project_dir, ph.get("flow_video_thumb"))
+    rel = f"flow/{photo_id}_{store.new_id(6)}{ext}"
+    dst = project_dir / rel
+    dst.write_bytes(data)
+    info = probe_media(dst)
+    if not info.get("has_video"):
+        _safe_unlink_rel(project_dir, rel)
+        raise HTTPException(status_code=400, detail="동영상 파일을 재생할 수 없습니다(비디오 스트림 없음).")
+    thumb_rel = f"flow/{photo_id}_thumb.jpg"
+    thumb_ok = await asyncio.to_thread(analyzer.extract_video_thumb, dst, project_dir / thumb_rel)
+    ph["flow_video_path"] = rel
+    ph["flow_video_thumb"] = thumb_rel if thumb_ok else ""
+    ph["flow_video_duration"] = round(float(info.get("duration") or 0.0), 3)
+    ph["flow_video_name"] = name[:80]
+    ph["flow_video_attached_at"] = store.now_iso()
+    store.save_project(p)
+    pub = project_public(p)
+    pub_photo = next((x for x in pub["photos"] if x.get("id") == photo_id), None)
+    return {"project": pub, "photo": pub_photo, "duration": ph["flow_video_duration"]}
+
+
+@app.delete("/api/projects/{pid}/photos/{photo_id}/attach-video")
+async def api_detach_flow_video(pid: str, photo_id: str):
+    p = _load(pid)
+    ph = _find_photo(p, photo_id)
+    project_dir = store.project_dir(pid)
+    _safe_unlink_rel(project_dir, ph.get("flow_video_path"))
+    _safe_unlink_rel(project_dir, ph.get("flow_video_thumb"))
+    ph["flow_video_path"] = ""
+    ph["flow_video_thumb"] = ""
+    ph["flow_video_duration"] = 0.0
+    ph["flow_video_name"] = ""
+    store.save_project(p)
+    return {"project": project_public(p), "detached": photo_id}
+
+
+@app.post("/api/projects/{pid}/photos/{photo_id}/flow-prompt")
+async def api_flow_prompt(pid: str, photo_id: str):
+    """컷 1개의 Google Flow(Veo) Image-to-Video 영문 모션 프롬프트를 생성한다."""
+    p = _load(pid)
+    ph = _find_photo(p, photo_id)
+    settings = config.load_settings()
+    photos = p.get("photos") or []
+    idx = next((i for i, x in enumerate(photos) if x.get("id") == photo_id), 0)
+    res = await flow_helper.generate_flow_prompt(ph, p.get("analysis") or {}, settings,
+                                                 store.project_dir(pid), cut_index=idx)
+    ph["flow_prompt"] = res.get("prompt", "")
+    ph["flow_prompt_source"] = res.get("source", "")
+    ph["flow_prompt_notice"] = res.get("notice", "")
+    ph["flow_prompt_at"] = store.now_iso()
+    store.save_project(p)
+    pub = project_public(p)
+    pub_photo = next((x for x in pub["photos"] if x.get("id") == photo_id), None)
+    return {"project": pub, "photo": pub_photo, "notice": res.get("notice", ""), "source": res.get("source", "")}
+
+
+class FlowPromptsRequest(BaseModel):
+    photo_ids: list[str] | None = None
+
+
+@app.post("/api/projects/{pid}/flow-prompts")
+async def api_flow_prompts(pid: str, payload: FlowPromptsRequest | None = Body(default=None)):
+    """전체 컷(또는 지정 컷) Google Flow 프롬프트를 한 번에 생성한다."""
+    p = _load(pid)
+    settings = config.load_settings()
+    project_dir = store.project_dir(pid)
+    photos = p.get("photos") or []
+    if not photos:
+        raise HTTPException(status_code=400, detail="사진·동영상 컷이 없습니다.")
+    ids = [str(x) for x in (payload.photo_ids or [])] if payload else []
+    if ids:
+        wanted = set(ids)
+        targets = [(i, ph) for i, ph in enumerate(photos) if ph.get("id") in wanted]
+    else:
+        sel_ids = {ph.get("id") for ph in composer.selected_photos(p)}
+        targets = [(i, ph) for i, ph in enumerate(photos) if ph.get("id") in sel_ids] or list(enumerate(photos))
+    if not targets:
+        raise HTTPException(status_code=400, detail="프롬프트를 만들 컷이 없습니다.")
+    sem = asyncio.Semaphore(3)
+
+    async def one(i: int, ph: dict[str, Any]) -> tuple[int, dict[str, Any], dict[str, Any]]:
+        async with sem:
+            res = await flow_helper.generate_flow_prompt(ph, p.get("analysis") or {}, settings,
+                                                         project_dir, cut_index=i)
+            return i, ph, res
+
+    results = await asyncio.gather(*(one(i, ph) for i, ph in targets))
+    sources: list[str] = []
+    notice = ""
+    for _i, ph, res in results:
+        ph["flow_prompt"] = res.get("prompt", "")
+        ph["flow_prompt_source"] = res.get("source", "")
+        ph["flow_prompt_notice"] = res.get("notice", "")
+        ph["flow_prompt_at"] = store.now_iso()
+        src = str(res.get("source") or "")
+        if src and src not in sources:
+            sources.append(src)
+        if res.get("notice") and not notice:
+            notice = str(res["notice"])
+    store.save_project(p)
+    return {"project": project_public(p), "count": len(results), "sources": sources, "notice": notice}
+
 
 
 # --------------------------------------------------------------------------- #
