@@ -1,21 +1,23 @@
-"""5단계 완성본실 — 클립 연결(xfade) + TTS 오디오(+BGM 믹싱) + 한 줄 자막 번인
-+ 오프닝 훅 타이틀 배너 + `광고` 배지 → 1080×1920 H.264 MP4.
+"""5단계 완성본실 — 클립 연결(리드미컬 전환) + TTS 오디오(+BGM 믹싱) + 한 줄 자막 번인
++ 오프닝 훅 타이틀 배너 + `광고` 배지 + 컷 포인트 태그 → 1080×1920 H.264 MP4.
 
-100만 뷰 바이럴 공식 반영:
-- 컷 리듬 프리셋(바이럴 빠른 템포 / 감성 브이로그 / 직접 설정)으로 컷 길이를 자동 배분
-- 시네마틱 색감(선셋·오션·필름) 프리셋을 클립 렌더링에 적용
-- 0.0~2.6초 오프닝 훅 타이틀 배너(세이프존 상단~중상단, Pillow PNG 오버레이)
-- 무료 내장 BGM(파도 앰비언트·Lo-fi 패드) / 사용자 BGM 을 -18dB 로 믹싱(amix + 페이드아웃)
-- 릴스/틱톡 UI 세이프존: 자막 MarginV 380 · 광고 배지 x=W-w-44, y=96
+v1.2.0:
+- 화면-자막 1:1 동기화: TTS 단계에서 만든 컷 타임라인(cut_timeline)의 컷 길이·시작 시각을 그대로 사용해
+  클립을 렌더링하고, xfade 오프셋·자막·음성·컷 포인트 태그가 모두 같은 시각 기준으로 배치된다.
+  (컷 길이 = max(1.8초, 그 컷 음성 길이 + 크로스페이드 + 0.15초))
+- 전환 효과: fade 고정 → fadewhite / zoomin / smoothup / wipeleft / circleopen 리드미컬 순환(실패 시 fade 폴백)
+- 화질: 모든 클립을 lanczos 스케일 + 가벼운 unsharp(5:5:0.5:5:5:0.0) 로 1080×1920 유지
+- 컷 한 줄 메모(caption_hint)가 있으면 좌상단 미니 포인트 태그(예: 실내 온수풀) 오버레이(옵션)
 """
 from __future__ import annotations
 
+import re
 import shutil
 import time
 from pathlib import Path
 from typing import Any
 
-from . import config, overlays, tts_engine, video_engine
+from . import config, overlays, subtitles, tts_engine, video_engine
 from .ffmpeg_utils import FFmpegRunError, probe_media, run_ffmpeg
 from .store import now_iso
 
@@ -31,7 +33,7 @@ def selected_photos(project: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _compute_clip_durations(n: int, audio_dur: float, pacing: str | None = None,
                             custom_durs: list[float] | None = None) -> list[float]:
-    """컷 리듬 프리셋에 맞춰 컷별 길이를 계산한다."""
+    """컷 리듬 프리셋에 맞춰 컷별 길이를 계산한다(구버전 타임라인 없는 프로젝트용)."""
     return video_engine.compute_durations(n, audio_dur, pacing, custom_durs)
 
 
@@ -55,7 +57,7 @@ def _resolve_bgm(project_dir: Path, tts: dict[str, Any], log: list[str]) -> tupl
 
 
 def compose_final(project: dict[str, Any], project_dir: Path, *, burn_subtitles: bool = True,
-                  show_ad: bool = True) -> dict[str, Any]:
+                  show_ad: bool = True, show_hint_tags: bool = True) -> dict[str, Any]:
     started = time.time()
     photos = selected_photos(project)
     if not photos:
@@ -72,7 +74,6 @@ def compose_final(project: dict[str, Any], project_dir: Path, *, burn_subtitles:
     max_chars = int(tts.get("max_chars") or 15)
 
     video_info = project.get("video") or {}
-    provider = video_info.get("provider") or "free"
     pacing = video_info.get("pacing") if video_info.get("pacing") in video_engine.PACINGS else config.DEFAULT_PACING
     color_grade = (video_info.get("color_grade")
                    if video_info.get("color_grade") in video_engine.COLOR_GRADES else config.DEFAULT_COLOR_GRADE)
@@ -90,45 +91,82 @@ def compose_final(project: dict[str, Any], project_dir: Path, *, burn_subtitles:
     work_dir = project_dir / "work"
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1) 클립 준비 — 컷 리듬 프리셋(바이럴 빠른 템포 / 감성 브이로그 / 직접 설정)으로 컷 길이 배분
-    clip_plan = _compute_clip_durations(
-        n, audio_dur, pacing, [float(ph.get("duration", config.SAMPLE_DURATION)) for ph in photos],
-    )
+    # 0) 화면-자막 1:1 동기화 타임라인 확인
+    timeline = tts.get("cut_timeline") or []
+    ids = [ph.get("id") for ph in photos]
+    sync = bool(timeline) and len(timeline) == n and [t.get("photo_id") for t in timeline] == ids
+    if timeline and not sync:
+        raise ComposeError("선택한 컷(개수·순서)이 음성 생성 이후 바뀌었습니다. "
+                           "대본실에서 [음성·자막 생성]을 다시 실행해 주세요.")
+    if sync:
+        plan_durs = [float(t.get("duration") or config.SYNC_CUT_MIN) for t in timeline]
+    else:
+        plan_durs = _compute_clip_durations(
+            n, audio_dur, pacing, [float(ph.get("duration", config.SAMPLE_DURATION)) for ph in photos],
+        )
+
+    # 1) 클립 준비 — 무료 컷은 타임라인 길이 그대로 다시 렌더링, 유료 AI 클립은 있으면 재사용
     clip_files: list[Path] = []
-    clip_durs: list[float] = []
+    paid_flags: list[bool] = []
+    actual_durs: list[float] = []
     render_log: list[str] = []
-    if provider == "free":
-        for i, ph in enumerate(photos):
+    for i, ph in enumerate(photos):
+        rec = existing_clips.get(ph.get("id"))
+        paid = bool(rec and rec.get("provider") in ("veo", "kling", "runway") and rec.get("file")
+                    and (project_dir / rec["file"]).exists())
+        if paid:
+            f = project_dir / rec["file"]
+            clip_files.append(f)
+            paid_flags.append(True)
+            actual_durs.append(float(rec.get("duration") or probe_media(f).get("duration") or plan_durs[i]))
+        else:
             out = project_dir / "clips" / f"clip_{i + 1:02d}.mp4"
-            c = video_engine.render_clip(project_dir, ph, out, duration=clip_plan[i], index=i,
+            c = video_engine.render_clip(project_dir, ph, out, duration=plan_durs[i], index=i,
                                          log=render_log, color_grade=color_grade)
             clip_files.append(out)
-            clip_durs.append(float(c["duration"] or clip_plan[i]))
-    else:
-        # 유료 API 로 만든 클립을 그대로 사용 (파일이 없으면 무료 엔진으로 대체)
-        for i, ph in enumerate(photos):
-            rec = existing_clips.get(ph.get("id"))
-            f = (project_dir / rec["file"]) if rec else None
-            if not f or not f.exists():
-                out = project_dir / "clips" / f"clip_{i + 1:02d}.mp4"
-                c = video_engine.render_clip(project_dir, ph, out, duration=clip_plan[i], index=i,
-                                             log=render_log, color_grade=color_grade)
-                clip_files.append(out)
-                clip_durs.append(float(c["duration"] or clip_plan[i]))
-            else:
-                clip_files.append(f)
-                clip_durs.append(float(rec.get("duration") or probe_media(f).get("duration") or clip_plan[i]))
+            paid_flags.append(False)
+            actual_durs.append(float(c.get("duration") or plan_durs[i]))
 
-    video_len = sum(clip_durs) - (n - 1) * x
-    total = max(video_len, audio_dur + 0.20)
+    if sync:
+        clip_durs = plan_durs
+    else:
+        clip_durs = actual_durs
+    starts: list[float] = []
+    cur_t = 0.0
+    for d in clip_durs:
+        starts.append(cur_t)
+        cur_t = cur_t + d - x
+    video_len = sum(clip_durs) - max(n - 1, 0) * x
+    total = video_len if sync else max(video_len, audio_dur + 0.20)
     if total <= 0.5:
         raise ComposeError("합성할 영상 길이가 너무 짧습니다.")
 
-    # 2) 오버레이 소재 (자막 ASS 번인용 폰트 복사, 광고 배지 PNG, 오프닝 훅 배너 PNG, BGM)
+    # 2) 오버레이 소재 (자막 ASS, 광고 배지, 오프닝 훅 배너, 컷 포인트 태그, BGM)
     ass_rel = (tts or {}).get("ass_file") or "subs/subtitles.ass"
     ass_path = project_dir / ass_rel
     use_ass = bool(burn_subtitles and cues and ass_path.exists())
-    if use_ass:
+    # 컷 포인트 태그 (caption_hint 가 있는 컷에만, 그 컷이 화면에 보이는 동안 좌상단 배지 — 가벼운 ASS 레이어)
+    tag_events: list[dict[str, Any]] = []
+    if show_hint_tags:
+        for i, ph in enumerate(photos):
+            hint = re.sub(r"\s+", " ", str(ph.get("caption_hint") or "")).strip()
+            if not hint:
+                continue
+            # 컷 i 가 화면에 완전히 드러나는 구간에만 표시(전환 구간에서 앞뒤 태그가 겹치지 않게)
+            st = 0.05 if i == 0 else starts[i] + x + 0.02
+            en_t = (total - 0.05) if i == n - 1 else starts[i] + clip_durs[i] - x - 0.02
+            if en_t <= st + 0.1:
+                en_t = max(starts[i] + clip_durs[i] - 0.05, st + 0.2)
+            tag_events.append({"start": round(st, 3), "end": round(en_t, 3), "text": hint[:24]})
+    tags_rel = "subs/tags.ass"
+    use_tags = bool(tag_events)
+    if use_tags:
+        try:
+            subtitles.write_tag_ass(tag_events, project_dir / tags_rel)
+        except Exception as exc:  # noqa: BLE001
+            render_log.append(f"hint tag ass failed: {exc}")
+            use_tags = False
+    if use_ass or use_tags:
         fonts_dir = project_dir / "fonts"
         fonts_dir.mkdir(parents=True, exist_ok=True)
         font_src = overlays.find_font_path()
@@ -166,7 +204,7 @@ def compose_final(project: dict[str, Any], project_dir: Path, *, burn_subtitles:
     if badge_path is not None:
         badge_idx = idx
         idx += 1
-        inputs += ["-loop", "1", "-framerate", "1", "-t", f"{total:.3f}", "-i", str(badge_path)]
+        inputs += ["-loop", "1", "-framerate", str(config.FPS), "-t", f"{total:.3f}", "-i", str(badge_path)]
     banner_idx = None
     if banner_info is not None:
         banner_idx = idx
@@ -178,95 +216,112 @@ def compose_final(project: dict[str, Any], project_dir: Path, *, burn_subtitles:
         bgm_idx = idx
         idx += 1
         inputs += ["-stream_loop", "-1", "-i", str(bgm_path)]
+    # (v1.2.0 컷 포인트 태그는 추가 입력 없이 libass 태그 레이어로 번인한다)
 
-    # 4) ffmpeg 필터 그래프 구성
-    parts: list[str] = []
-    # 유료 클립은 미리 색감이 안 입혀져 있으므로 여기서 보정 (무료 엔진은 render_clip 에서 이미 적용)
-    grade_chain = ""
-    if provider != "free":
-        g = video_engine.grade_filter(color_grade)
-        grade_chain = f"{g}," if g else ""
-    for i in range(n):
-        parts.append(
-            f"[{i}:v]scale={config.VIDEO_W}:{config.VIDEO_H}:force_original_aspect_ratio=increase,"
-            f"crop={config.VIDEO_W}:{config.VIDEO_H},fps={config.FPS},{grade_chain}format=yuv420p,settb=AVTB,"
-            f"setpts=PTS-STARTPTS[v{i}]"
-        )
-    cur = "v0"
-    cum = clip_durs[0]
-    for i in range(1, n):
-        offset = max(cum - x, 0.0)
-        out = f"x{i}"
-        parts.append(f"[{cur}][v{i}]xfade=transition=fade:duration={x}:offset={offset:.3f}[{out}]")
-        cum = cum + clip_durs[i] - x
-        cur = out
-    if total > cum + 0.02:
-        parts.append(f"[{cur}]tpad=stop_mode=clone:stop_duration={total - cum + 0.1:.3f},"
-                     f"trim=duration={total:.3f},setpts=PTS-STARTPTS,fps={config.FPS}[vt]")
-        cur = "vt"
-    # 자막 번인 — libass(ASS) 로 굵은 흰 글씨 + 반투명 박스 (한 줄 자막, 세이프존 위 MarginV=380)
-    if use_ass:
-        # ffmpeg 를 프로젝트 폴더(cwd)에서 실행하므로 상대경로만 사용 → 경로 공백/드라이브 문제 없음
-        parts.append(f"[{cur}]ass=filename={ass_rel}:fontsdir=fonts[vsub]")
-        cur = "vsub"
-    # 오프닝 후킹 타이틀 배너 (0.0 ~ 2.6초, 상단~중상단 세이프존)
-    if banner_idx is not None and banner_info is not None:
-        hook_end = float(config.HOOK_BANNER_DURATION)
-        fade_d = 0.35
-        fade_st = max(hook_end - fade_d, 0.05)
-        parts.append(
-            f"[{banner_idx}:v]format=rgba,fade=t=in:st=0:d=0.12:alpha=1,"
-            f"fade=t=out:st={fade_st:.2f}:d={fade_d}:alpha=1[bnr]"
-        )
-        parts.append(
-            f"[{cur}][bnr]overlay=x=(W-w)/2:y={int(banner_info['y'])}"
-            f":enable='between(t,0,{hook_end:.2f})':format=auto[ohook]"
-        )
-        cur = "ohook"
-    # 우측 상단 `광고` 배지 — 상단 UI 를 피한 안전 여백 (x=W-w-44, y=96)
-    if badge_idx is not None:
-        parts.append(
-            f"[{cur}][{badge_idx}:v]overlay=x=W-w-{config.AD_BADGE_MARGIN_X}:y={config.AD_BADGE_Y}:format=auto[oad]"
-        )
-        cur = "oad"
-    parts.append(f"[{cur}]format=yuv420p[vout]")
-    if bgm_idx is not None:
-        fade_start = max(total - 2.5, 0.0)
-        parts.append(
-            f"[{audio_idx}:a]aresample={config.AUDIO_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,"
-            f"apad=whole_dur={total:.3f},atrim=0:{total:.3f}[voicea]"
-        )
-        parts.append(
-            f"[{bgm_idx}:a]aresample={config.AUDIO_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,"
-            f"atrim=0:{total:.3f},volume={bgm_volume_linear:.5f},"
-            f"afade=t=in:st=0:d=1.2,afade=t=out:st={fade_start:.3f}:d=2.5[bgma]"
-        )
-        parts.append(
-            "[voicea][bgma]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
-            "alimiter=limit=0.95:level=false[aout]"
-        )
-    else:
-        parts.append(
-            f"[{audio_idx}:a]aresample={config.AUDIO_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,"
-            f"apad=whole_dur={total:.3f},atrim=0:{total:.3f}[aout]"
-        )
-    fc = ";".join(parts)
+    # 4) ffmpeg 필터 그래프 구성 (전환 목록을 바꿔 재시도할 수 있게 함수로 만든다)
+    def build_filter(tr_list: list[str]) -> tuple[str, list[str]]:
+        parts: list[str] = []
+        for i in range(n):
+            d = clip_durs[i]
+            grade_chain = ""
+            if paid_flags[i]:
+                g = video_engine.grade_filter(color_grade)
+                grade_chain = f"{g}," if g else ""
+            parts.append(
+                f"[{i}:v]scale={config.VIDEO_W}:{config.VIDEO_H}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={config.VIDEO_W}:{config.VIDEO_H},setsar=1,fps={config.FPS},{grade_chain}"
+                f"unsharp=5:5:0.5:5:5:0.0,format=yuv420p,"
+                f"tpad=stop_mode=clone:stop_duration=1.0,trim=duration={d:.4f},"
+                f"setpts=PTS-STARTPTS,settb=AVTB[v{i}]"
+            )
+        cur = "v0"
+        used: list[str] = []
+        for i in range(1, n):
+            offset = max(starts[i], 0.0)
+            tr = tr_list[(i - 1) % len(tr_list)] if tr_list else "fade"
+            used.append(tr)
+            out = f"x{i}"
+            parts.append(f"[{cur}][v{i}]xfade=transition={tr}:duration={x}:offset={offset:.3f}[{out}]")
+            cur = out
+        if total > video_len + 0.02:
+            parts.append(f"[{cur}]tpad=stop_mode=clone:stop_duration={total - video_len + 0.1:.3f},"
+                         f"trim=duration={total:.3f},setpts=PTS-STARTPTS,fps={config.FPS}[vt]")
+            cur = "vt"
+        if use_ass:
+            parts.append(f"[{cur}]ass=filename={ass_rel}:fontsdir=fonts[vsub]")
+            cur = "vsub"
+        if use_tags:
+            parts.append(f"[{cur}]ass=filename={tags_rel}:fontsdir=fonts[vtag]")
+            cur = "vtag"
+        if banner_idx is not None and banner_info is not None:
+            hook_end = float(config.HOOK_BANNER_DURATION)
+            fade_d = 0.35
+            fade_st = max(hook_end - fade_d, 0.05)
+            parts.append(
+                f"[{banner_idx}:v]format=rgba,fade=t=in:st=0:d=0.12:alpha=1,"
+                f"fade=t=out:st={fade_st:.2f}:d={fade_d}:alpha=1[bnr]"
+            )
+            parts.append(
+                f"[{cur}][bnr]overlay=x=(W-w)/2:y={int(banner_info['y'])}"
+                f":enable='between(t,0,{hook_end:.2f})':format=auto[ohook]"
+            )
+            cur = "ohook"
+        if badge_idx is not None:
+            parts.append(
+                f"[{cur}][{badge_idx}:v]overlay=x=W-w-{config.AD_BADGE_MARGIN_X}:y={config.AD_BADGE_Y}:format=auto[oad]"
+            )
+            cur = "oad"
+        parts.append(f"[{cur}]format=yuv420p[vout]")
+        if bgm_idx is not None:
+            fade_start = max(total - 2.5, 0.0)
+            parts.append(
+                f"[{audio_idx}:a]aresample={config.AUDIO_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"apad=whole_dur={total:.3f},atrim=0:{total:.3f}[voicea]"
+            )
+            parts.append(
+                f"[{bgm_idx}:a]aresample={config.AUDIO_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"atrim=0:{total:.3f},volume={bgm_volume_linear:.5f},"
+                f"afade=t=in:st=0:d=1.2,afade=t=out:st={fade_start:.3f}:d=2.5[bgma]"
+            )
+            parts.append(
+                "[voicea][bgma]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+                "alimiter=limit=0.95:level=false[aout]"
+            )
+        else:
+            parts.append(
+                f"[{audio_idx}:a]aresample={config.AUDIO_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"apad=whole_dur={total:.3f},atrim=0:{total:.3f}[aout]"
+            )
+        return ";".join(parts), used
 
     out_dir = project_dir / "output"
     out_dir.mkdir(parents=True, exist_ok=True)
     final_tmp = out_dir / "final.tmp.mp4"
     final_path = out_dir / "final.mp4"
-    args = [
-        "-y", "-filter_complex_threads", "1", *inputs, "-filter_complex", fc, "-map", "[vout]", "-map", "[aout]",
-        "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
-        "-profile:v", "high", "-level", "4.2", "-r", str(config.FPS),
-        "-c:a", "aac", "-b:a", "192k", "-ar", str(config.AUDIO_RATE), "-ac", "2",
-        "-t", f"{total:.3f}", "-movflags", "+faststart", str(final_tmp),
-    ]
-    try:
-        run_ffmpeg(args, cwd=project_dir, timeout=900)
-    except FFmpegRunError as exc:
-        raise ComposeError(f"최종 합성에 실패했습니다: {exc}") from exc
+
+    fancy = list(config.XFADE_TRANSITIONS) if n > 1 else []
+    used_transitions: list[str] = []
+    last_err: Exception | None = None
+    for tr_list in ([fancy, ["fade"]] if fancy and fancy != ["fade"] else [fancy]):
+        fc, used_transitions = build_filter(tr_list)
+        args = [
+            "-y", "-filter_complex_threads", "1", *inputs, "-filter_complex", fc, "-map", "[vout]",
+            "-map", "[aout]", "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
+            "-profile:v", "high", "-level", "4.2", "-r", str(config.FPS),
+            "-c:a", "aac", "-b:a", "192k", "-ar", str(config.AUDIO_RATE), "-ac", "2",
+            "-t", f"{total:.3f}", "-movflags", "+faststart", str(final_tmp),
+        ]
+        try:
+            run_ffmpeg(args, cwd=project_dir, timeout=900)
+            last_err = None
+            break
+        except FFmpegRunError as exc:
+            last_err = exc
+            if tr_list is not fancy:
+                break
+            render_log.append("xfade transition failed; retry with fade")
+    if last_err is not None:
+        raise ComposeError(f"최종 합성에 실패했습니다: {last_err}") from last_err
     final_tmp.replace(final_path)
 
     info = probe_media(final_path)
@@ -288,8 +343,12 @@ def compose_final(project: dict[str, Any], project_dir: Path, *, burn_subtitles:
         "clip_count": n,
         "clip_duration": round(sum(clip_durs) / n, 3) if n else 0.0,
         "cut_durations": [round(d, 3) for d in clip_durs],
+        "cut_starts": [round(s, 3) for s in starts],
         "pacing": pacing,
         "color_grade": color_grade,
+        "sync": sync,
+        "transitions": used_transitions,
+        "show_hint_tags": use_tags,
         "hook_banner": bool(banner_info is not None),
         "hook_title": banner_info.get("text") if banner_info else "",
         "hook_style": hook_style if banner_info else "",

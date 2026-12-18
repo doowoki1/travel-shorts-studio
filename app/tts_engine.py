@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 import shutil
 import wave
@@ -169,11 +170,21 @@ def _silence(seconds: float) -> bytes:
     return b"\x00\x00" * int(round(SAMPLE_RATE * max(seconds, 0.0)))
 
 
+def _pcm_place(buf: bytearray, pcm: bytes, t: float) -> None:
+    """절대 시각 t(초) 위치에 16-bit mono PCM 을 끼워 넣는다(컷별 동기화 배치)."""
+    pos = int(round(max(t, 0.0) * SAMPLE_RATE)) * 2
+    end = pos + len(pcm)
+    if end > len(buf):
+        buf.extend(b"\x00" * (end - len(buf)))
+    buf[pos:end] = pcm
+
+
 async def generate_voice_and_subtitles(project: dict[str, Any], project_dir: Path, settings: dict[str, Any]) -> dict[str, Any]:
     """현재 대본(lines)으로 TTS 음성 + 자막(SRT/ASS/cues)을 만든다."""
     script = project.get("script") or {}
     raw_lines = script.get("lines") or []
-    lines = [{"type": ln.get("type", "body"), "text": re.sub(r"\s+", " ", str(ln.get("text") or "")).strip()}
+    lines = [{"type": ln.get("type", "body"), "text": re.sub(r"\s+", " ", str(ln.get("text") or "")).strip(),
+              "photo_id": ln.get("photo_id")}
              for ln in raw_lines]
     lines = [ln for ln in lines if ln["text"]]
     if not lines:
@@ -225,21 +236,99 @@ async def generate_voice_and_subtitles(project: dict[str, Any], project_dir: Pat
         line_pcms.append(pcm)
 
     gap = 0.12 if remove_silence else 0.30
-    out_pcm = bytearray(_silence(LEAD_SILENCE))
-    cursor = LEAD_SILENCE
-    line_times: list[dict[str, Any]] = []
-    for i, (ln, pcm) in enumerate(zip(lines, line_pcms)):
-        dur = len(pcm) / 2 / SAMPLE_RATE
-        line_times.append({"index": i, "type": ln["type"], "text": ln["text"],
-                           "start": round(cursor, 3), "end": round(cursor + dur, 3)})
-        out_pcm.extend(pcm)
-        cursor += dur
-        if i < len(line_pcms) - 1:
-            out_pcm.extend(_silence(gap))
-            cursor += gap
-    out_pcm.extend(_silence(TAIL_SILENCE))
-    total_dur = cursor + TAIL_SILENCE
+    photos = [p for p in (project.get("photos") or []) if p.get("selected") and not p.get("excluded")]
+    photos = sorted(photos, key=lambda p: (p.get("order") or 0, p.get("name") or ""))
+    n = len(photos)
+    x = config.CROSSFADE
+    lead = config.AUDIO_LEAD
+    fps = config.FPS
+    audio_durs = [len(pcm) / 2 / SAMPLE_RATE for pcm in line_pcms]
+    line_times: list[dict[str, Any] | None] = [None] * len(lines)
+    cut_timeline: list[dict[str, Any]] = []
 
+    if n > 0:
+        # v1.2.0 화면-자막 1:1 동기화 타임라인:
+        #   컷 길이 = max(1.8초, 그 컷 음성 길이 + 크로스페이드 + 0.15초) →
+        #   화면이 바뀌는 순간 그 화면의 자막·음성이 정확히 재생된다.
+        ids = [p["id"] for p in photos]
+        groups: list[list[int]] = [[] for _ in range(n)]
+        has_link = any(ln.get("photo_id") in ids for ln in lines)
+        if has_link:
+            leftovers: list[int] = []
+            for li, ln in enumerate(lines):
+                p_id = ln.get("photo_id")
+                if p_id in ids:
+                    groups[ids.index(p_id)].append(li)
+                else:
+                    leftovers.append(li)
+            for li in leftovers:
+                empties = [gi for gi in range(n) if not groups[gi]]
+                groups[empties[0] if empties else n - 1].append(li)
+            for g in groups:
+                g.sort()
+        else:
+            for li in range(len(lines)):
+                groups[min(li, n - 1)].append(li)
+
+        def _quantize(d: float) -> float:
+            # 프레임(1/30초) 격자에 올려 렌더링 클립 길이와 타임라인이 정확히 일치하게 한다
+            return math.ceil(round(d * fps, 6)) / fps
+
+        durs: list[float] = []
+        for gi in range(n):
+            idxs = groups[gi]
+            if idxs:
+                a_total = sum(audio_durs[li] for li in idxs) + gap * (len(idxs) - 1)
+                d = _quantize(max(config.SYNC_CUT_MIN, lead + a_total + x + config.SYNC_CUT_TAIL))
+            else:
+                d = _quantize(config.SYNC_CUT_MIN)
+            durs.append(round(d, 4))
+        starts: list[float] = []
+        t = 0.0
+        for gi in range(n):
+            starts.append(t)
+            t = t + durs[gi] - x
+        total_dur = sum(durs) - max(n - 1, 0) * x
+        out_pcm = bytearray(int(round(total_dur * SAMPLE_RATE)) * 2)
+        for gi in range(n):
+            cursor = starts[gi] + lead
+            for li in groups[gi]:
+                pcm = line_pcms[li]
+                a = audio_durs[li]
+                st = round(cursor, 3)
+                en = round(cursor + a, 3)
+                line_times[li] = {"index": li, "type": lines[li]["type"], "text": lines[li]["text"],
+                                  "start": st, "end": en, "photo_id": ids[gi], "cut": gi}
+                _pcm_place(out_pcm, pcm, st)
+                cursor += a + gap
+            cut_timeline.append({
+                "index": gi,
+                "photo_id": ids[gi],
+                "start": round(starts[gi], 4),
+                "end": round(starts[gi] + durs[gi], 4),
+                "duration": round(durs[gi], 4),
+                "lines": groups[gi],
+                "audio_start": round(starts[gi] + lead, 3) if groups[gi] else None,
+                "scene_type": photos[gi].get("scene_type") or "",
+                "caption_hint": photos[gi].get("caption_hint") or "",
+            })
+    else:
+        # 선택된 컷이 없는 예외 상황 — 기존 단순 이어붙이기
+        out_pcm = bytearray(_silence(LEAD_SILENCE))
+        cursor = LEAD_SILENCE
+        for i, (ln, pcm) in enumerate(zip(lines, line_pcms)):
+            dur = audio_durs[i]
+            line_times[i] = {"index": i, "type": ln["type"], "text": ln["text"],
+                             "start": round(cursor, 3), "end": round(cursor + dur, 3), "photo_id": None, "cut": 0}
+            out_pcm.extend(pcm)
+            cursor += dur
+            if i < len(line_pcms) - 1:
+                out_pcm.extend(_silence(gap))
+                cursor += gap
+        out_pcm.extend(_silence(TAIL_SILENCE))
+        total_dur = cursor + TAIL_SILENCE
+
+    line_times_final = [lt for lt in line_times if lt is not None]
     voice_wav = audio_dir / "voice.wav"
     _write_wav(voice_wav, bytes(out_pcm))
     # 브라우저/공유 호환용 mp3 미리듣기본도 저장
@@ -249,7 +338,13 @@ async def generate_voice_and_subtitles(project: dict[str, Any], project_dir: Pat
     except Exception:  # noqa: BLE001
         pass
 
-    cues = subtitles.allocate_cues(line_times, max_chars)
+    cues = subtitles.allocate_cues(line_times_final, max_chars)
+    # 자막이 컷 경계를 넘어 다음 화면에 뜨지 않도록 해당 줄 끝(컷 안)으로 제한
+    end_by_line = {lt["index"]: lt["end"] for lt in line_times_final}
+    for c in cues:
+        lim = end_by_line.get(c.get("line"))
+        if lim is not None and c["end"] > lim + 0.02:
+            c["end"] = round(max(c["start"] + 0.05, lim + 0.02), 3)
     srt_path = subtitles.write_srt(cues, project_dir / "subs" / "subtitles.srt")
     ass_path = subtitles.write_ass(cues, project_dir / "subs" / "subtitles.ass", max_chars)
 
@@ -262,7 +357,9 @@ async def generate_voice_and_subtitles(project: dict[str, Any], project_dir: Pat
         "audio_file": "audio/voice.wav",
         "audio_preview": "audio/voice_preview.mp3",
         "duration": round(total_dur, 3),
-        "line_times": line_times,
+        "line_times": line_times_final,
+        "cut_timeline": cut_timeline,
+        "sync": bool(cut_timeline),
         "cues": cues,
         "srt_file": str(srt_path.relative_to(project_dir)).replace("\\", "/"),
         "ass_file": str(ass_path.relative_to(project_dir)).replace("\\", "/"),

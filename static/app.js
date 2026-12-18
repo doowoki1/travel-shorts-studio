@@ -12,6 +12,18 @@
   const CAMERAS = { zoom_in: '줌인', zoom_out: '줌아웃', pan_lr: '좌우패닝', drone_up: '드론상승' };
   const EFFECTS = { none: '기본', mist: '온천 김/안개', sparkle: '반짝임' };
   const TAGS = ['물', '객실', '시그니처', '기타'];
+  // v1.2.0 컷 장면 태그 · 컷별 영상 엔진 · 동영상 클립 업로드
+  const SCENE_TYPES = ['야외 수영장', '실내 온수풀', '객실/침실', '오션뷰/전망', '자쿠지/스파', '테라스/조식', '외관/야경', '기타'];
+  const CLIP_ENGINE_OPTIONS = [
+    ['', '자동 (프로젝트 기본 엔진)'],
+    ['free', '무료 FFmpeg (Ken Burns·세로 크롭)'],
+    ['veo', 'Google Veo (유료 AI)'],
+    ['kling', 'Kling AI (유료 AI)'],
+    ['runway', 'Runway (유료 AI)'],
+  ];
+  const VIDEO_ACCEPT = '.mp4,.mov,.webm,video/mp4,video/quicktime,video/webm';
+  const isVideoFile = (f) => /\.(mp4|mov|webm)$/i.test(f.name || '') || /^video\/(mp4|quicktime|webm)$/i.test(f.type || '');
+  const isVideoPhoto = (ph) => ph && ph.kind === 'video';
   const TYPE_LABELS = { hook: '① 훅', body: '② 본문', cta: '③ CTA' };
   const STAGE_LABELS = Object.fromEntries(STAGES.map((s) => [s.id, s.label]));
 
@@ -50,7 +62,7 @@
     settingsDraft: null,
     videoProvider: 'free',
     scriptProvider: 'free',
-    finalOpts: { burn: true, ad: true },
+    finalOpts: { burn: true, ad: true, hint: true },
     safeZonePreview: localStorage.getItem('tss_safezone') === '1',
     dragId: null,
     photoSaveTimer: null,
@@ -131,7 +143,7 @@
       localStorage.setItem('tss_project', project.id);
       const st = stage || project.stage || 'analysis';
       state.stage = STAGES.some((s) => s.id === st) ? st : 'analysis';
-      state.videoProvider = (project.video && project.video.provider) || 'free';
+      state.videoProvider = (project.video && project.video.provider && project.video.provider !== 'mixed') ? project.video.provider : 'free';
       state.scriptProvider = (project.script && project.script.provider) || 'free';
     } else {
       localStorage.removeItem('tss_project');
@@ -149,6 +161,13 @@
     if (!p) return [];
     return (p.photos || []).filter((x) => x.selected && !x.excluded)
       .sort((a, b) => (a.order || 0) - (b.order || 0));
+  }
+
+  function photoCountLabel(photos) {
+    const arr = photos || [];
+    const v = arr.filter((x) => x.kind === 'video').length;
+    const i = arr.length - v;
+    return `사진 ${i}장${v ? ` · 동영상 ${v}개` : ''}`;
   }
 
   function stageAvailable(id) {
@@ -305,14 +324,14 @@
           </div>
         </div>
         <div class="dropzone" id="dropzone" data-action="pick-files">
-          <div class="dz-icon">📸</div>
-          <div class="dz-title">사진을 여기에 드래그앤드롭</div>
-          <div class="dz-sub">또는 클릭해서 파일 선택 (JPG · PNG · WEBP, 여러 장 가능)</div>
-          <input type="file" id="file-input" accept="image/*" multiple hidden>
+          <div class="dz-icon">📸🎬</div>
+          <div class="dz-title">사진 또는 짧은 동영상을 여기에 드래그앤드롭</div>
+          <div class="dz-sub">또는 클릭해서 파일 선택 (JPG · PNG · WEBP + 동영상 MP4 · MOV · WEBM, 여러 개 가능)</div>
+          <input type="file" id="file-input" accept="image/*,${VIDEO_ACCEPT}" multiple hidden>
         </div>
         <div style="margin-top:12px">
           <label class="field-label" for="memo-input">숙소 특징 메모 <span style="color:var(--muted);font-weight:600">(대본·소구점에 반영)</span></label>
-          <textarea id="memo-input" class="input" rows="3" placeholder="예) 인피니티 수영장, 야외 자쿠지, 조식 포함, 독채, 서울에서 KTX 3시간, 주말 35만원대">${esc(memo)}</textarea>
+          <textarea id="memo-input" class="input" rows="3" placeholder="예) 고래 벽화 실내 온수풀, 평일 10만원대, 루프탑 야경">${esc(memo)}</textarea>
           <div class="btn-row" style="margin-top:8px">
             <button class="btn" data-action="save-memo">💾 메모 저장</button>
           </div>
@@ -324,8 +343,8 @@
     <section class="card" style="margin-top:16px">
       <div class="card-head">
         <div>
-          <h2 class="card-title">📋 분석 결과 <span class="count-pill">사진 ${photos.length}장</span></h2>
-          <p class="card-sub">이 정보가 4단계 대본의 재료가 됩니다</p>
+          <h2 class="card-title">📋 분석 결과 <span class="count-pill">${photoCountLabel(photos)}</span></h2>
+          <p class="card-sub">이 정보가 4단계 대본의 재료가 됩니다 · 사진은 우측 상단 ✕ 로 바로 삭제할 수 있어요</p>
         </div>
         ${photos.length ? `<button class="btn primary big" data-action="go-step" data-stage="photos">사진방으로 →</button>` : `<span class="hint">사진을 분석하거나 업로드해 주세요</span>`}
       </div>
@@ -336,8 +355,13 @@
         <div class="meta-row"><span class="k">특징 메모</span><span class="v">${esc(a.memo || '-')}</span></div>
         <div class="meta-row"><span class="k">지역 추정</span><span class="v">${a.region ? `<span class="tag tag-물">${esc(a.region)}</span>` : `<span style="color:var(--muted)">미상 — 메모에 지역명을 적으면 CTA에 반영돼요</span>`}</span></div>
       </div>
-      ${photos.length ? `<div style="margin-top:16px"><div class="field-label">수집·업로드된 사진 ${photos.length}장</div>
-        <div class="thumbs-row">${photos.slice(0, 12).map((ph) => `<div class="thumb"><img src="${ph.url}" alt="" loading="lazy"><span class="tag tag-${esc(ph.tag)}">${esc(ph.tag)}</span></div>`).join('')}</div>
+      ${photos.length ? `<div style="margin-top:16px"><div class="field-label">수집·업로드된 사진·동영상 ${photos.length}개 <span class="hint tiny" style="display:inline;font-weight:600">— ✕ 를 누르면 즉시 삭제됩니다</span></div>
+        <div class="thumbs-row">${photos.slice(0, 24).map((ph) => `<div class="thumb ${isVideoPhoto(ph) ? 'is-video' : ''}">
+          <img src="${ph.url}" alt="" loading="lazy">
+          ${isVideoPhoto(ph) ? '<span class="media-badge">🎬 동영상</span>' : ''}
+          <span class="tag tag-${esc(ph.tag)}">${esc(ph.tag)}</span>
+          <button class="thumb-del" data-action="delete-photo" data-id="${ph.id}" title="${esc(ph.name || '')} 삭제" aria-label="사진 삭제">✕</button>
+        </div>`).join('')}</div>
       </div>` : ''}
     </section>` : ''}
     `;
@@ -389,7 +413,7 @@
       <div>
         <div class="stage-kicker">STEP 2 · 사진방</div>
         <h1>🖼️ 사진을 고르고 컷을 다듬는 곳</h1>
-        <p>드래그하거나 순서 번호로 정렬하고, 체크박스로 7~9장을 고르세요. 컷마다 카메라 무빙·분위기 효과·사람 합성을 정할 수 있어요.</p>
+        <p>드래그하거나 순서 번호로 정렬하고, 체크박스로 7~9컷을 고르세요. 각 사진에 <b>장면 태그</b>와 <b>컷 한 줄 메모</b>(예: “고래 타일 실내 온수풀”)를 적으면 대본·자막·포인트 태그가 바로 그 화면을 정확히 설명해요. 동영상 클립은 세로 크롭·배속으로 그대로 합류합니다.</p>
       </div>
     </div>
 
@@ -418,8 +442,8 @@
       <div class="card"><div class="empty-state"><div class="es-ico">📸</div><div class="es-title">사진이 없습니다</div>분석실에서 URL 분석 또는 사진 업로드를 해 주세요.</div></div>`}
 
     <div class="card" style="margin-top:16px">
-      <label class="field-label" for="memo-input-photos">숙소 특징 메모 <span style="color:var(--muted);font-weight:600">(대본 재료 — 수정하면 대본 다시 생성에 반영)</span></label>
-      <textarea id="memo-input-photos" class="input" rows="2" placeholder="예) 인피니티 수영장, 야외 자쿠지, 조식 포함...">${esc(memo)}</textarea>
+      <label class="field-label" for="memo-input-photos">숙소 특징 메모 <span style="color:var(--muted);font-weight:600">(대본 재료 — 핵심 문구가 본문 줄에 100% 그대로 포함됩니다 · 수정하면 대본 다시 생성에 반영)</span></label>
+      <textarea id="memo-input-photos" class="input" rows="2" placeholder="예) 고래 벽화 실내 온수풀, 평일 10만원대, 루프탑 야경">${esc(memo)}</textarea>
     </div>
     <div class="btn-row" style="margin-top:16px; justify-content:flex-end">
       <button class="btn primary big" data-action="confirm-photos" ${total ? '' : 'disabled'}>확정하고 영상·대본 만들기 →</button>
@@ -432,14 +456,19 @@
     const dur = Number(ph.duration) || 3.0;
     const pacing = (state.project.video && state.project.video.pacing) || 'viral_fast';
     const customPacing = pacing === 'custom';
+    const video = isVideoPhoto(ph);
+    const scene = SCENE_TYPES.includes(ph.scene_type) ? ph.scene_type : '기타';
     return `<article class="photo-card ${sel ? 'selected' : ''} ${ph.excluded ? 'excluded' : ''}" data-id="${ph.id}" draggable="true">
       <div class="pc-media">
-        <img src="${ph.url}" alt="${esc(ph.name)}" loading="lazy">
+        ${video && ph.video_url
+          ? `<video src="${ph.video_url}" muted loop playsinline preload="metadata" poster="${ph.url}" title="동영상 클립 미리보기 (마우스를 올리면 재생)"></video>`
+          : `<img src="${ph.url}" alt="${esc(ph.name)}" loading="lazy">`}
         <div class="pc-top">
           <label class="pc-check" title="이 컷 선택"><input type="checkbox" data-action="toggle-select" ${sel ? 'checked' : ''} ${ph.excluded ? 'disabled' : ''}></label>
           <span class="order-badge">#${idx + 1}</span>
           <input class="order-input" type="number" min="1" max="${total}" value="${idx + 1}" data-action="order-input" title="순서 번호로 정렬">
         </div>
+        ${video ? '<span class="media-badge in-card">🎬 동영상 클립</span>' : ''}
         <span class="tag tag-${esc(ph.tag)}">${esc(ph.tag)}</span>
         ${ph.excluded ? '<div class="pc-excluded">제외됨</div>' : ''}
         <span class="drag-hint">⠿ 드래그</span>
@@ -447,17 +476,25 @@
       <div class="pc-body">
         <div class="pc-row">
           <label>분류<select class="input" data-field="tag">${TAGS.map((t) => `<option ${ph.tag === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
-          <label>컷 길이<select class="input" data-field="duration" ${customPacing ? '' : 'disabled title="컷 리듬 프리셋(바이럴/브이로그)을 쓰면 음성 길이에 맞춰 자동 계산돼요. 직접 바꾸려면 [직접 설정] 프리셋을 고르세요"'}>${[2.5, 3.0, 3.5].map((d) => `<option value="${d}" ${Math.abs(dur - d) < 0.01 ? 'selected' : ''}>${d.toFixed(1)}초</option>`).join('')}</select></label>
+          <label>장면 태그<select class="input" data-field="scene_type">${SCENE_TYPES.map((t) => `<option ${scene === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+        </div>
+        <label class="pc-hint-label">컷 한 줄 메모 <span class="hint tiny">(그 화면에 보이는 것만 — 대본·자막·포인트 태그에 그대로 반영)</span>
+          <input class="input" type="text" data-field="caption_hint" data-hint-input="1" maxlength="40" value="${esc(ph.caption_hint || '')}" placeholder="예) 고래 타일 실내 온수풀 · 커튼 너머 시티뷰">
+        </label>
+        ${video ? `<p class="hint tiny pc-video-note">🎬 동영상 클립 — Ken Burns 대신 9:16 세로 크롭 · 최대 3.5초 구간을 컷 길이에 맞춰 배속/슬로우로 합류시켜요 (${ph.src_duration ? Number(ph.src_duration).toFixed(1) + '초 원본' : '원본 동영상'})</p>` : `
+        <div class="pc-row">
+          <label>컷 길이<select class="input" data-field="duration" ${customPacing ? '' : 'disabled title="화면-자막 1:1 동기화가 기본이라 최종 합성 땐 그 컷 음성 길이에 맞춰 자동으로 정해져요. 직접 설정 프리셋일 때만 여기 값이 참고로 쓰입니다"'}>${[2.5, 3.0, 3.5].map((d) => `<option value="${d}" ${Math.abs(dur - d) < 0.01 ? 'selected' : ''}>${d.toFixed(1)}초</option>`).join('')}</select></label>
+          <label>분위기 효과<select class="input" data-field="effect">${Object.entries(EFFECTS).map(([k, v]) => `<option value="${k}" ${ph.effect === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
         </div>
         <div class="pc-row">
           <label>카메라 무빙<select class="input" data-field="camera">${Object.entries(CAMERAS).map(([k, v]) => `<option value="${k}" ${ph.camera === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
-          <label>분위기 효과<select class="input" data-field="effect">${Object.entries(EFFECTS).map(([k, v]) => `<option value="${k}" ${ph.effect === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
-        </div>
+          <div class="pc-empty-cell"></div>
+        </div>`}
         <div class="pc-toggles">
-          <button class="toggle-btn people ${ph.people ? 'on' : ''}" data-action="toggle-people" title="사람 넣기 토글">👥 사람 넣기 ${ph.people ? 'ON' : 'OFF'}</button>
+          ${video ? '' : `<button class="toggle-btn people ${ph.people ? 'on' : ''}" data-action="toggle-people" title="사람 넣기 토글">👥 사람 넣기 ${ph.people ? 'ON' : 'OFF'}</button>`}
           <button class="toggle-btn exclude ${ph.excluded ? 'on' : ''}" data-action="toggle-exclude">${ph.excluded ? '↩ 복구' : '✂ 이 컷 제외'}</button>
         </div>
-        ${ph.people ? '<p class="hint tiny">무료 데모: 자연스러운 커플 실루엣 오버레이로 합성돼요. 유료 이미지 편집 API를 연결하면 자연스러운 인물 합성으로 바뀝니다.</p>' : ''}
+        ${(!video && ph.people) ? '<p class="hint tiny">무료 데모: 자연스러운 커플 실루엣 오버레이로 합성돼요. 유료 이미지 편집 API를 연결하면 자연스러운 인물 합성으로 바뀝니다.</p>' : ''}
       </div>
     </article>`;
   }
@@ -468,14 +505,33 @@
     const v = p.video || {};
     const clips = v.clips || [];
     const providers = (state.settings && state.settings.providers && state.settings.providers.video) || {};
-    const selected = state.videoProvider || v.provider || 'free';
-    const engineLabel = (providers[v.provider] && providers[v.provider].label) || v.provider || 'free';
+    const selected = providers[state.videoProvider] ? state.videoProvider : ((providers[v.provider] && v.provider !== 'mixed') ? v.provider : 'free');
+    const engineLabel = v.provider === 'mixed' ? '컷별 혼합 (무료 + 유료 AI)' : ((providers[v.provider] && providers[v.provider].label) || v.provider || 'free');
+    const cuts = selectedPhotos();
+    const cutEngineRow = (ph, i) => {
+      const cur = ph.clip_engine || '';
+      const hint = ph.caption_hint || ph.scene_type || '컷 한 줄 메모 없음';
+      return `<div class="cut-engine-row" data-id="${ph.id}">
+        <div class="ce-info">
+          <span class="ce-num">#${i + 1}</span>
+          ${isVideoPhoto(ph) ? '<span class="ce-kind">🎬 동영상</span>' : `<img class="ce-thumb" src="${ph.url}" alt="" loading="lazy">`}
+          <span class="ce-hint" title="${esc(hint)}">${esc(hint)}</span>
+        </div>
+        <select class="input ce-select" data-cut-engine="${ph.id}" title="이 컷만 다른 영상 엔진으로 만들기">
+          ${CLIP_ENGINE_OPTIONS.map(([id, label]) => {
+            const info = id ? providers[id] : null;
+            const locked = Boolean(info && !info.available);
+            return `<option value="${id}" ${cur === id ? 'selected' : ''}>${esc(label)}${locked ? ' 🔒 키 필요' : ''}</option>`;
+          }).join('')}
+        </select>
+      </div>`;
+    };
     return `
     <div class="stage-head">
       <div>
         <div class="stage-kicker">STEP 3 · 영상실</div>
         <h1>🎞️ 사진을 세로형 영상 클립으로</h1>
-        <p>각 사진을 9:16(1080×1920) 세로형 Ken Burns 무빙 클립으로 만듭니다. 크로스페이드·효과 필터·시네마틱 색감이 들어가요.</p>
+        <p>사진은 9:16(1080×1920) Ken Burns 무빙, 업로드한 동영상 클립은 9:16 세로 크롭·최대 3.5초 트림·배속으로 합류해요. 최종 합성 땐 컷 길이가 그 컷 대본 음성에 맞춰 자동으로 맞춰져 <b>화면-자막이 1:1로 동기화</b>됩니다.</p>
       </div>
     </div>
 
@@ -484,7 +540,7 @@
     <section class="card">
       <div class="card-head">
         <div class="provider-row">
-          <span class="field-label" style="margin:0">영상 엔진</span>
+          <span class="field-label" style="margin:0">영상 엔진 <span class="hint tiny" style="display:inline;font-weight:600">(자동 컷 기본값)</span></span>
           <div class="pills">
             ${Object.entries(providers).map(([id, info]) => {
               const reqNames = (info.requires || []).map((k) => (state.settings.keys[k] && state.settings.keys[k].label) || k).join(', ');
@@ -499,29 +555,44 @@
       <p class="hint">무료 엔진은 ffmpeg 기반이라 API 키 없이 바로 동작합니다. Google Veo · Kling · Runway 키를 <b>설정</b>에서 입력하면 AI Image-to-Video로 전환할 수 있어요.</p>
     </section>
 
+    <section class="card" style="margin-top:16px">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">🎛️ 컷별 영상 엔진 선택 <span class="count-pill">${cuts.length}컷</span></h2>
+          <p class="card-sub">위 “영상 엔진”은 <b>자동</b>으로 둔 컷에만 적용됩니다. 컷마다 무료 / 유료 AI를 따로 고를 수 있어요.</p>
+        </div>
+      </div>
+      <div class="banner info" style="margin-bottom:12px"><span>💡</span><div><b>비용 절약 팁:</b> 1~2번 오프닝 컷만 유료 AI 영상(Kling/Veo)으로 생성하고, 나머지 컷은 무료로 두면 비용은 1/4로 줄고 클릭률은 확 올라가요</div></div>
+      ${cuts.length ? `<div class="cut-engine-list">${cuts.map(cutEngineRow).join('')}</div>` : `<p class="hint">선택한 컷이 없습니다. 사진방에서 7~9컷을 선택해 주세요.</p>`}
+    </section>
+
     ${clips.length ? `
     <section class="card" style="margin-top:16px">
       <div class="card-head">
         <div>
           <h2 class="card-title">생성된 클립 ${clips.length}개</h2>
-          <p class="card-sub">총 영상 길이 약 ${Number(v.duration || 0).toFixed(1)}초 (크로스페이드 0.35초 반영) · 엔진: ${esc(engineLabel)}</p>
+          <p class="card-sub">총 영상 길이 약 ${Number(v.duration || 0).toFixed(1)}초 (크로스페이드 0.35초 반영) · 엔진: ${esc(engineLabel)} · 최종 합성 때 음성 길이에 맞춰 자동 재정렬</p>
         </div>
         <button class="btn primary big" data-action="go-step" data-stage="script">대본실로 →</button>
       </div>
       <div class="clip-grid">
         ${clips.map((c, i) => {
           const ph = (p.photos || []).find((x) => x.id === c.photo_id) || {};
+          const eng = c.engine || c.provider || 'free';
+          const engLabel = (providers[eng] && providers[eng].label) || eng;
           return `<div class="clip-card">
             <div class="clip-video-wrap">
               <video src="${c.url}" muted loop playsinline preload="metadata" controls></video>
               <span class="clip-num">#${i + 1}</span>
             </div>
             <div class="clip-meta">
-              <span class="mini-tag">${esc(CAMERAS[c.camera] || c.camera || '')}</span>
+              ${isVideoPhoto(ph) ? '<span class="mini-tag">🎬 동영상</span>' : `<span class="mini-tag">${esc(CAMERAS[c.camera] || c.camera || '')}</span>`}
               <span class="mini-tag eff">${esc(EFFECTS[c.effect] || c.effect || '')}</span>
               ${c.people ? '<span class="mini-tag people">👥 사람</span>' : ''}
               <span class="mini-tag">${Number(c.duration || 0).toFixed(1)}초</span>
               <span class="mini-tag">${esc(ph.tag || '')}</span>
+              <span class="mini-tag engine ${eng !== 'free' ? 'paid' : ''}">${esc(engLabel)}</span>
+              ${ph.caption_hint ? `<span class="mini-tag hint">📍 ${esc(ph.caption_hint)}</span>` : ''}
             </div>
           </div>`;
         }).join('')}
@@ -588,7 +659,7 @@
         </div>
         <div class="banner info" style="margin-bottom:12px">
           <span>🧭</span>
-          <div><b>백코치 3단계 공식</b> · ① 지역·숙소명을 숨긴 훅 → ② 물·객실·시그니처 소구점 → ③ 저장·댓글 유도 CTA. 훅 스타일을 누르면 그 스타일에 맞춰 대본이 새로 생성돼요.</div>
+          <div><b>1컷 = 1줄 1:1 동기화</b> · 선택한 사진·클립 순서대로 ① 훅(1번 컷) → ② 각 컷의 장면 태그·컷 한 줄 메모 + 숙소 특징 메모 문구 → ③ 저장·댓글 CTA(마지막 컷). 최종 영상은 컷이 바뀌는 순간 그 컷의 자막·음성이 정확히 재생됩니다.</div>
         </div>
 
         <div class="hook-panel">
@@ -614,18 +685,24 @@
         </div>
 
         <div class="lines-editor" id="lines-editor">
-          ${lines.length ? lines.map((ln, i) => `
+          ${lines.length ? lines.map((ln, i) => {
+            const cutPh = (p.photos || []).find((x) => x.id === ln.photo_id);
+            return `
             <div class="line-row type-${esc(ln.type || 'body')}" data-idx="${i}">
               <select class="input line-type" data-action="line-type" title="문장 역할">
                 ${Object.entries(TYPE_LABELS).map(([k, v]) => `<option value="${k}" ${(ln.type || 'body') === k ? 'selected' : ''}>${v}</option>`).join('')}
               </select>
-              <textarea class="line-text" rows="1" data-action="line-text" placeholder="대본 문장을 입력하세요">${esc(ln.text || '')}</textarea>
+              <div class="line-main">
+                ${cutPh ? `<span class="line-cut" title="이 줄은 ${cutPh.order}번 컷 화면과 1:1 동기화됩니다 (${esc(cutPh.caption_hint || cutPh.scene_type || '')})">컷 ${cutPh.order}${cutPh.caption_hint ? ` · ${esc(cutPh.caption_hint)}` : ''}</span>` : ''}
+                <textarea class="line-text" rows="1" data-action="line-text" placeholder="대본 문장을 입력하세요">${esc(ln.text || '')}</textarea>
+              </div>
               <div class="line-actions">
                 <button class="icon-btn" data-action="line-up" title="위로">↑</button>
                 <button class="icon-btn" data-action="line-down" title="아래로">↓</button>
                 <button class="icon-btn del" data-action="line-del" title="삭제">✕</button>
               </div>
-            </div>`).join('') : `<div class="empty-state" style="padding:24px"><div class="es-ico">✍️</div><div class="es-title">대본이 아직 없습니다</div>[대본 다시 생성]을 눌러 백코치 공식으로 만들어 보세요.</div>`}
+            </div>`;
+          }).join('') : `<div class="empty-state" style="padding:24px"><div class="es-ico">✍️</div><div class="es-title">대본이 아직 없습니다</div>[대본 다시 생성]을 눌러 보세요.</div>`}
         </div>
         <div class="btn-row" style="margin-top:10px">
           <button class="btn sm" data-action="add-line">＋ 문장 추가</button>
@@ -790,6 +867,8 @@
               <div><b>한 줄 자막 번인</b><span>굵은 흰 글씨 + 검은 테두리 + 반투명 박스 — 하단 UI 세이프존 위(MarginV 380)에 배치</span></div></label>
             <label class="opt-card"><input type="checkbox" id="opt-ad" ${state.finalOpts.ad ? 'checked' : ''}>
               <div><b>우측 상단 <code>광고</code> 표시</b><span>대가성 표시 자동 삽입 — 상단 UI를 피한 안전 여백(x=W-w-44, y=96)</span></div></label>
+            <label class="opt-card"><input type="checkbox" id="opt-hint" ${state.finalOpts.hint ? 'checked' : ''}>
+              <div><b>📍 컷 포인트 태그</b><span>사진방에서 적은 컷 한 줄 메모를 각 컷이 보이는 동안 좌상단 미니 배지(예: ● 실내 온수풀)로 표시</span></div></label>
           </div>
 
           <div class="bgm-box">
@@ -831,7 +910,7 @@
             <div class="stat"><div class="k">코덱</div><div class="v">${esc(String(f.video_codec || 'h264').toUpperCase())} · ${esc(String(f.audio_codec || 'aac').toUpperCase())}</div></div>
             <div class="stat"><div class="k">파일 크기</div><div class="v">${(Number(f.size || 0) / 1024 / 1024).toFixed(1)}MB</div></div>
           </div>
-          <p class="hint tiny" style="margin:-4px 0 10px">적용된 바이럴 옵션 · 컷 리듬 <b>${esc((((state.settings && state.settings.pacings) || DEFAULT_PACINGS).find((x) => x.id === f.pacing) || {}).label || f.pacing || '-')}</b> · 색감 <b>${esc((((state.settings && state.settings.color_grades) || DEFAULT_GRADES).find((x) => x.id === f.color_grade) || {}).label || f.color_grade || '-')}</b> · 오프닝 훅 배너 <b>${f.hook_banner ? 'ON' : 'OFF'}${f.hook_title ? ' (' + esc(f.hook_title) + ')' : ''}</b> · BGM <b>${esc(f.bgm_kind && f.bgm_kind !== 'none' ? (bgmPresets.find((x) => x.id === f.bgm_kind) || {}).label || f.bgm_kind : '없음')}</b>${f.bgm_kind && f.bgm_kind !== 'none' ? ' · ' + Number(f.bgm_volume_db || -18) + 'dB' : ''}</p>
+          <p class="hint tiny" style="margin:-4px 0 10px">적용된 옵션 · 화면-자막 <b>${f.sync ? '1:1 동기화' : '기본 배분'}</b>${(f.transitions && f.transitions.length) ? ` · 전환 <b>${esc(f.transitions.join(' → '))}</b>` : ''} · 컷 포인트 태그 <b>${f.show_hint_tags ? 'ON' : 'OFF'}</b> · 컷 리듬 <b>${esc((((state.settings && state.settings.pacings) || DEFAULT_PACINGS).find((x) => x.id === f.pacing) || {}).label || f.pacing || '-')}</b> · 색감 <b>${esc((((state.settings && state.settings.color_grades) || DEFAULT_GRADES).find((x) => x.id === f.color_grade) || {}).label || f.color_grade || '-')}</b> · 오프닝 훅 배너 <b>${f.hook_banner ? 'ON' : 'OFF'}${f.hook_title ? ' (' + esc(f.hook_title) + ')' : ''}</b> · BGM <b>${esc(f.bgm_kind && f.bgm_kind !== 'none' ? (bgmPresets.find((x) => x.id === f.bgm_kind) || {}).label || f.bgm_kind : '없음')}</b>${f.bgm_kind && f.bgm_kind !== 'none' ? ' · ' + Number(f.bgm_volume_db || -18) + 'dB' : ''}</p>
           <div class="btn-row">
             <a class="btn primary big" href="${p.urls.download_final}" download>⬇ MP4 다운로드</a>
             <button class="btn" data-action="copy-script">📋 대본 복사</button>
@@ -972,6 +1051,7 @@
           <div class="settings-section">
             <h3>✍️ 대본 LLM</h3>
             <p class="sec-sub">기본은 무료 백코치 공식 템플릿입니다. 키를 넣으면 대본실에서 OpenAI / Gemini 로 전환할 수 있어요.</p>
+            <div class="banner info" style="margin-bottom:12px"><span>💡</span><div><b>팁:</b> Google AI Studio 무료 Gemini API 키만 넣어도 AI가 사진을 직접 보고 대본을 써줍니다</div></div>
             ${keyRow('openai')}
             ${keyRow('gemini')}
             <div class="grid-3">
@@ -1066,9 +1146,12 @@
   }
 
   async function handleFiles(fileList) {
-    const files = Array.from(fileList || []).filter((f) => /^image\//.test(f.type) || /\.(jpe?g|png|webp)$/i.test(f.name));
-    if (!files.length) { toast('이미지 파일만 업로드할 수 있어요.', 'warn'); return; }
-    showBusy(`사진 ${files.length}장을 업로드하고 있어요…`);
+    const files = Array.from(fileList || []).filter((f) => /^image\//.test(f.type) || /\.(jpe?g|png|webp)$/i.test(f.name) || isVideoFile(f));
+    if (!files.length) { toast('사진 또는 동영상(.mp4/.mov/.webm) 파일만 업로드할 수 있어요.', 'warn'); return; }
+    const vidCount = files.filter(isVideoFile).length;
+    const imgCount = files.length - vidCount;
+    const label = `${imgCount ? `사진 ${imgCount}장` : ''}${imgCount && vidCount ? '·' : ''}${vidCount ? `동영상 클립 ${vidCount}개` : ''}`;
+    showBusy(`${label}를 업로드하고 있어요…`);
     try {
       await ensureProject();
       const fd = new FormData();
@@ -1078,10 +1161,22 @@
       const r = await api(`/api/projects/${state.project.id}/upload`, { method: 'POST', form: fd });
       updateProject(r.project);
       await refreshProjects();
-      toast(`📸 사진 ${r.added}장이 추가되었습니다.`, 'success');
+      toast(`📸 ${label}가 추가되었습니다.`, 'success');
     } catch (e) {
       toast(e.message, 'error', 6000);
     } finally { hideBusy(); }
+    render();
+  }
+
+  async function deletePhoto(id) {
+    const p = state.project;
+    if (!p || !id) return;
+    try {
+      const r = await api(`/api/projects/${p.id}/photos/${id}`, { method: 'DELETE' });
+      updateProject(r.project);
+      await refreshProjects();
+      toast('🗑️ 사진을 삭제했습니다.', 'success', 2400);
+    } catch (e) { toast(e.message, 'error'); }
     render();
   }
 
@@ -1109,6 +1204,7 @@
         const payload = p.photos.map((x) => ({
           id: x.id, tag: x.tag, selected: x.selected, camera: x.camera, effect: x.effect,
           people: x.people, excluded: x.excluded, duration: x.duration,
+          scene_type: x.scene_type || '기타', caption_hint: x.caption_hint || '', clip_engine: x.clip_engine || '',
         }));
         const r = await api(`/api/projects/${p.id}/photos`, { method: 'PATCH', json: { photos: payload } });
         if (state.project && state.project.id === r.project.id) {
@@ -1173,9 +1269,19 @@
       toast('이 엔진은 API 키가 필요해요. 설정 화면에서 키를 입력해 주세요.', 'warn');
       return;
     }
-    const text = provider === 'free'
-      ? '사진마다 Ken Burns 무빙 클립을 만들고 있어요…\n(컷당 2~3초, 총 15~25초)'
-      : 'AI Image-to-Video로 클립을 생성하고 있어요…\n(컷당 수십 초~수 분 걸릴 수 있어요)';
+    const cuts = selectedPhotos();
+    for (let i = 0; i < cuts.length; i += 1) {
+      const eng = cuts[i].clip_engine || provider;
+      const einfo = state.settings.providers.video[eng];
+      if (einfo && !einfo.available) {
+        toast(`#${i + 1} 컷에 고른 ${einfo.label} 엔진은 API 키가 필요해요. 설정에서 키를 입력하거나 컷별 엔진을 무료로 바꿔 주세요.`, 'warn', 6000);
+        return;
+      }
+    }
+    const anyPaid = cuts.some((ph) => (ph.clip_engine || provider) !== 'free');
+    const text = !anyPaid
+      ? '사진마다 Ken Burns 무빙 클립을 만들고 있어요…\n(사진 컷은 컷당 2~3초, 동영상 컷은 9:16 세로 크롭·배속, 총 15~25초)'
+      : '컷별로 무료/유료 AI 엔진을 섞어 클립을 생성하고 있어요…\n(유료 컷은 수십 초~수 분 걸릴 수 있어요)';
     await withBusy(text, async () => {
       try {
         const r = await api(`/api/projects/${p.id}/video/generate`, { method: 'POST', json: { provider } });
@@ -1313,10 +1419,11 @@
     if (!p) return;
     const burn = $('#opt-subs') ? $('#opt-subs').checked : true;
     const ad = $('#opt-ad') ? $('#opt-ad').checked : true;
-    state.finalOpts = { burn, ad };
-    await withBusy('클립을 잇고 자막·광고 표시를 입혀 최종 영상을 합성하고 있어요…\n(약 20~40초 걸려요)', async () => {
+    const hint = $('#opt-hint') ? $('#opt-hint').checked : true;
+    state.finalOpts = { burn, ad, hint };
+    await withBusy('컷 길이를 음성에 맞춰 재정렬하고 자막·전환·광고 표시를 입혀 최종 영상을 합성하고 있어요…\n(약 30~60초 걸려요)', async () => {
       try {
-        const r = await api(`/api/projects/${p.id}/final/compose`, { method: 'POST', json: { burn_subtitles: burn, show_ad: ad } });
+        const r = await api(`/api/projects/${p.id}/final/compose`, { method: 'POST', json: { burn_subtitles: burn, show_ad: ad, show_hint_tags: hint } });
         updateProject(r.project);
         await refreshProjects();
         toast('🎉 최종 영상이 완성되었습니다!', 'success');
@@ -1444,6 +1551,7 @@
         return;
       }
       case 'save-memo': saveMemo(); return;
+      case 'delete-photo': deletePhoto(el.dataset.id); return;
       case 'confirm-photos': confirmAndGenerate(); return;
       case 'toggle-people': {
         const ph = state.project.photos.find((x) => x.id === pid);
@@ -1618,8 +1726,19 @@
       await saveScriptNow(true);
       return;
     }
-    if (el.id === 'opt-subs' || el.id === 'opt-ad') {
-      state.finalOpts = { burn: $('#opt-subs').checked, ad: $('#opt-ad').checked };
+    if (el.id === 'opt-subs' || el.id === 'opt-ad' || el.id === 'opt-hint') {
+      state.finalOpts = { burn: $('#opt-subs').checked, ad: $('#opt-ad').checked, hint: $('#opt-hint') ? $('#opt-hint').checked : true };
+      return;
+    }
+    if (el.dataset && el.dataset.cutEngine) {
+      const ph = (state.project.photos || []).find((x) => x.id === el.dataset.cutEngine);
+      if (ph) {
+        ph.clip_engine = el.value;
+        await schedulePhotoSave(true);
+        const label = (CLIP_ENGINE_OPTIONS.find(([id]) => id === (el.value || '')) || ['', '자동'])[1];
+        toast(`🎛️ 컷 엔진을 “${label}”로 바꿨어요. [영상 클립 생성]을 다시 실행하면 적용돼요.`, 'info', 3600);
+      }
+      render();
       return;
     }
     if (el.dataset && el.dataset.settingField) {
@@ -1686,6 +1805,12 @@
     const el = e.target;
     if (el.id === 'memo-input') {
       if (state.project) state.project.analysis.memo = el.value;
+      return;
+    }
+    if (el.dataset && el.dataset.field === 'caption_hint') {
+      const card = el.closest('.photo-card');
+      const ph = card && state.project && (state.project.photos || []).find((x) => x.id === card.dataset.id);
+      if (ph) { ph.caption_hint = el.value.slice(0, 40); schedulePhotoSave(); }
       return;
     }
     if (el.id === 'project-title') return;
@@ -1784,8 +1909,9 @@
         }
         return;
       }
-      // 사진방 카드 밖에 드롭한 파일도 업로드로 처리
-      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length && /^image\//.test((e.dataTransfer.files[0].type || ''))) {
+      // 사진방 카드 밖에 드롭한 파일도 업로드로 처리 (사진 + 동영상 클립)
+      const dropped = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (dropped && (/^image\//.test(dropped.type || '') || isVideoFile(dropped))) {
         e.preventDefault();
         handleFiles(e.dataTransfer.files);
       }

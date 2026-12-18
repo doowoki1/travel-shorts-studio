@@ -77,8 +77,8 @@ WORK_W, WORK_H = config.VIDEO_W * 2, config.VIDEO_H * 2
 
 
 def clamp_duration(d: float) -> float:
-    """렌더링 가능한 절대 컷 길이 범위(바이럴 템포 1.8초 포함)로 제한한다."""
-    return float(min(max(float(d or config.SAMPLE_DURATION), config.CUT_HARD_MIN), config.CUT_HARD_MAX))
+    """렌더링 가능한 절대 컷 길이 범위로 제한한다(동기화 컷은 음성 길이에 따라 늘어날 수 있음)."""
+    return float(min(max(float(d or config.SAMPLE_DURATION), config.CUT_HARD_MIN), config.CUT_RENDER_MAX))
 
 
 def clamp_photo_duration(d: float) -> float:
@@ -218,10 +218,72 @@ def _sparkle_inputs(rng: random.Random) -> list[dict[str, Any]]:
     return out
 
 
+def _render_video_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, dur: float,
+                       color_grade: str | None = None, log: list[str] | None = None) -> dict[str, Any]:
+    """업로드한 짧은 동영상 클립 → Ken Burns 대신 9:16 세로 크롭 + 최대 3.5초 트림 + 배속/슬로우로 걸이 맞춤."""
+    src = project_dir / photo["file"]
+    if not src.exists():
+        raise FileNotFoundError(f"동영상 파일이 없습니다: {photo['file']}")
+    info = probe_media(src)
+    src_dur = float(info.get("duration") or 0.0)
+    max_src = float(config.VIDEO_CLIP_MAX_SOURCE)
+    use_src = min(src_dur if src_dur > 0 else max_src, max_src)
+    use_src = max(use_src, 0.2)
+    factor = max(dur / use_src, 0.05)      # 1보다 크면 슬로우, 작으면 배속
+    frames = max(2, int(round(dur * config.FPS)))
+    grade_id = color_grade if color_grade in COLOR_GRADES else "none"
+    grade = grade_filter(grade_id)
+    grade_chain = f"{grade}," if grade else ""
+    fc = (
+        f"[0:v]trim=start=0:duration={use_src:.3f},setpts=PTS-STARTPTS,"
+        f"setpts=PTS*{factor:.5f},fps={config.FPS},"
+        f"scale={config.VIDEO_W}:{config.VIDEO_H}:force_original_aspect_ratio=increase:flags=lanczos,"
+        f"crop={config.VIDEO_W}:{config.VIDEO_H},{grade_chain}"
+        f"unsharp=5:5:0.5:5:5:0.0,tpad=stop_mode=clone:stop_duration=0.5,"
+        f"trim=duration={dur:.4f},setpts=PTS-STARTPTS,format=yuv420p[vout]"
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    args = ["-y", "-i", str(src), "-filter_complex", fc, "-map", "[vout]",
+            "-frames:v", str(frames), "-r", str(config.FPS), "-c:v", "libx264", "-preset", "fast",
+            "-crf", "19", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an", str(out_path)]
+    try:
+        run_ffmpeg(args, timeout=300)
+    except FFmpegRunError:
+        # 색감·필터 실패 시 기본 크롭으로 재시도
+        if log is not None:
+            log.append(f"video clip render failed ({photo.get('id')}); retry plain")
+        fc_plain = (
+            f"[0:v]trim=start=0:duration={use_src:.3f},setpts=PTS-STARTPTS,setpts=PTS*{factor:.5f},fps={config.FPS},"
+            f"scale={config.VIDEO_W}:{config.VIDEO_H}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={config.VIDEO_W}:{config.VIDEO_H},tpad=stop_mode=clone:stop_duration=0.5,"
+            f"trim=duration={dur:.4f},setpts=PTS-STARTPTS,format=yuv420p[vout]"
+        )
+        args = ["-y", "-i", str(src), "-filter_complex", fc_plain, "-map", "[vout]",
+                "-frames:v", str(frames), "-r", str(config.FPS), "-c:v", "libx264", "-preset", "fast",
+                "-crf", "19", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an", str(out_path)]
+        run_ffmpeg(args, timeout=300)
+    info = probe_media(out_path)
+    return {
+        "photo_id": photo.get("id"),
+        "file": str(out_path.relative_to(project_dir)).replace("\\", "/"),
+        "duration": round(float(info.get("duration") or dur), 3),
+        "camera": "video",
+        "effect": "none",
+        "people": False,
+        "color_grade": grade_id,
+        "provider": "free",
+        "kind": "video",
+        "src_used": round(use_src, 3),
+        "speed": round(factor, 3),
+    }
+
+
 def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, duration: float | None = None,
                 index: int = 0, log: list[str] | None = None, color_grade: str | None = None) -> dict[str, Any]:
-    """사진 1장을 Ken Burns 무빙(+시네마틱 색감) 클립 MP4 로 렌더링한다."""
+    """사진 1장 → Ken Burns 무빙 클립 / 동영상 클립 → 9:16 세로 크롭·배속 클립 MP4 로 렌더링한다."""
     dur = clamp_duration(duration if duration is not None else photo.get("duration", config.SAMPLE_DURATION))
+    if photo.get("kind") == "video":
+        return _render_video_clip(project_dir, photo, out_path, dur, color_grade=color_grade, log=log)
     frames = max(2, int(round(dur * config.FPS)))
     camera = photo.get("camera") if photo.get("camera") in CAMERA_MOVES else "zoom_in"
     effect = photo.get("effect") if photo.get("effect") in EFFECTS else "none"
@@ -255,7 +317,7 @@ def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, durati
             f"[1:v]format=rgba,colorchannelmixer=aa=0.95[fg1];"
             f"[2:v]format=rgba,colorchannelmixer=aa=0.55[fg2];"
             f"[kb][fg1]overlay=x='-34+22*sin(t*0.7)':y='-26-t*20':format=auto[k1];"
-            f"[k1][fg2]overlay=x='22-26*sin(t*0.5)':y='-74-t*13':format=auto,{grade_chain}format=yuv420p[vout]"
+            f"[k1][fg2]overlay=x='22-26*sin(t*0.5)':y='-74-t*13':format=auto,{grade_chain}unsharp=5:5:0.5:5:5:0.0,format=yuv420p[vout]"
         )
     elif effect == "sparkle":
         rng = random.Random(int(hashlib.md5(f"{photo.get('id', '')}-{index}".encode()).hexdigest()[:8], 16))
@@ -275,10 +337,10 @@ def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, durati
                 f":enable='lt(mod(t+{sp['off']},{sp['period']}),{sp['on']})':format=auto[{nxt}];"
             )
             prev = nxt
-        parts.append(f"[{prev}]{grade_chain}format=yuv420p[vout]")
+        parts.append(f"[{prev}]{grade_chain}unsharp=5:5:0.5:5:5:0.0,format=yuv420p[vout]")
         fc = "".join(parts)
     else:
-        fc = f"[0:v]{kb},{grade_chain}format=yuv420p[vout]"
+        fc = f"[0:v]{kb},{grade_chain}unsharp=5:5:0.5:5:5:0.0,format=yuv420p[vout]"
 
     args = ["-y", *inputs, "-filter_complex", fc, "-map", "[vout]", "-frames:v", str(frames),
             "-r", str(config.FPS), "-c:v", "libx264", "-preset", "fast", "-crf", "19",
@@ -289,7 +351,7 @@ def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, durati
         if log is not None:
             log.append(f"clip render failed ({photo.get('id')}); retry with plain zoom")
         # 효과 필터 실패 시 기본 엔진으로 한 번 더 시도 (안정성)
-        fc_plain = f"[0:v]{kb},{grade_chain}format=yuv420p[vout]"
+        fc_plain = f"[0:v]{kb},{grade_chain}unsharp=5:5:0.5:5:5:0.0,format=yuv420p[vout]"
         args = ["-y", "-i", str(base_png), "-filter_complex", fc_plain, "-map", "[vout]", "-frames:v", str(frames),
                 "-r", str(config.FPS), "-c:v", "libx264", "-preset", "fast", "-crf", "19",
                 "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an", str(out_path)]
@@ -322,6 +384,8 @@ def build_prompt_for_photo(photo: dict[str, Any], analysis: dict[str, Any] | Non
     bits = [f"Cinematic vertical travel shot of {place}"]
     if tag:
         bits.append(f"{tag} scene")
+    if photo.get("caption_hint"):
+        bits.append(f"scene detail: {photo['caption_hint']}")
     bits.append(f"camera move: {cam}, gentle natural motion, ocean breeze, soft sunlight, "
                 "photorealistic, 9:16, no text, no watermark")
     if photo.get("effect") == "mist":

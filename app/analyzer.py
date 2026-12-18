@@ -15,6 +15,7 @@ from bs4 import BeautifulSoup
 from PIL import Image, ImageOps
 
 from . import config
+from .ffmpeg_utils import FFmpegRunError, probe_media, run_ffmpeg
 from .store import new_id
 
 MAX_IMAGES = 9
@@ -76,6 +77,63 @@ FILENAME_TAG_HINTS = [
     ("08_pool_night", "물", "drone_up", "sparkle"),
 ]
 
+# v1.2.0 컷 장면 태그 기본값 추론 — 파일명에 명확한 단서가 있을 때만 붙인다
+# (엉뚱한 '오션뷰/조식' 단어를 파일명만으로 억지로 붙이지 않는다)
+SCENE_INFER_RULES: list[tuple[tuple[str, ...], str]] = [
+    (("indoor_pool", "indoor-pool", "heated", "실내풀", "실내온수", "온수풀", "온천"), "실내 온수풀"),
+    (("jacuzzi", "spa", "자쿠지", "스파"), "자쿠지/스파"),
+    (("breakfast", "brunch", "조식", "brunch", "테라스", "terrace"), "테라스/조식"),
+    (("exterior", "facade", "building", "외관", "야경", "rooftop", "루프탑"), "외관/야경"),
+    (("pool", "수영", "수영장", "infinity", "인피니티"), "야외 수영장"),
+    (("oceanview", "ocean_view", "ocean", "seaview", "sea_view", "view", "오션", "바다", "전망", "시티뷰", "cityview"), "오션뷰/전망"),
+    (("room", "bed", "bedroom", "living", "suite", "bath", "bathtub", "객실", "침실", "거실", "욕조", "호텔룸"), "객실/침실"),
+]
+# 파일명에서 바로 읽히는 컷 한 줄 메모(명확한 토큰만; 일반 파일명 IMG_1234.jpg 는 빈 값)
+HINT_INFER_RULES: list[tuple[tuple[str, ...], str]] = [
+    (("indoor_pool", "indoor-pool", "실내풀", "온수풀", "고래", "whale"), "실내 온수풀"),
+    (("pool_night", "night_pool", "야간수영", "야간풀"), "야간 수영장"),
+    (("pool_sunset", "sunset_pool", "노을풀"), "노을 인피니티풀"),
+    (("pool", "수영", "수영장"), "수영장"),
+    (("jacuzzi", "자쿠지"), "자쿠지"),
+    (("bathtub", "욕조"), "오션뷰 욕조"),
+    (("breakfast", "brunch", "조식"), "테라스 조식"),
+    (("room_oceanview", "oceanview", "오션뷰"), "오션뷰 객실"),
+    (("room", "bedroom", "bed", "객실", "침실"), "객실"),
+    (("living", "거실"), "거실"),
+    (("terrace", "테라스"), "테라스"),
+    (("rooftop", "루프탑"), "루프탑"),
+    (("couple", "커플"), ""),
+    (("exterior", "외관"), "외관"),
+]
+# 샘플 이미지 8장 — filename prefix → (장면 태그, 컷 한 줄 메모)
+SAMPLE_SCENE_HINTS: dict[str, tuple[str, str]] = {
+    "01_pool_sunset": ("야외 수영장", "노을 인피니티풀"),
+    "02_room_oceanview": ("객실/침실", "오션뷰 침실"),
+    "03_living_pool": ("객실/침실", "풀과 이어진 거실"),
+    "04_couple_sunset": ("오션뷰/전망", "노을 지는 테라스"),
+    "05_jacuzzi_dusk": ("자쿠지/스파", "노천 자쿠지"),
+    "06_bathtub_view": ("객실/침실", "오션뷰 욕조"),
+    "07_breakfast_terrace": ("테라스/조식", "테라스 조식"),
+    "08_pool_night": ("야외 수영장", "야간 수영장"),
+}
+
+
+def infer_scene_type(name: str) -> str:
+    low = (name or "").lower()
+    for kws, scene in SCENE_INFER_RULES:
+        if any(k in low for k in kws):
+            return scene
+    return "기타"
+
+
+def infer_caption_hint(name: str) -> str:
+    low = (name or "").lower()
+    for kws, hint in HINT_INFER_RULES:
+        if any(k in low for k in kws):
+            return hint
+    return ""
+
+
 SAMPLE_TITLE = "여수 오션뷰 풀빌라 (샘플)"
 SAMPLE_DESCRIPTION = "바다가 정면으로 보이는 인피니티 풀빌라 — 프라이빗 수영장, 야외 자쿠지, 조식 포함"
 SAMPLE_MEMO = (
@@ -105,11 +163,18 @@ def next_tag_by_pattern(index: int) -> str:
 
 def make_photo(file_rel: str, name: str, *, tag: str = "기타", order: int = 1, selected: bool = False,
                camera: str | None = None, effect: str = "none", people: bool = False,
-               duration: float = config.SAMPLE_DURATION, added_by: str = "upload") -> dict[str, Any]:
-    return {
+               duration: float = config.SAMPLE_DURATION, added_by: str = "upload",
+               kind: str = "image", thumb: str = "", scene_type: str | None = None,
+               caption_hint: str | None = None, clip_engine: str = "",
+               src_duration: float | None = None) -> dict[str, Any]:
+    scene = scene_type if scene_type in config.SCENE_TYPES else infer_scene_type(name)
+    hint = caption_hint if caption_hint is not None else infer_caption_hint(name)
+    ph: dict[str, Any] = {
         "id": new_id(8),
         "file": file_rel,
         "name": name,
+        "kind": "video" if kind == "video" else "image",
+        "thumb": thumb,
         "tag": tag,
         "selected": selected,
         "order": order,
@@ -119,7 +184,13 @@ def make_photo(file_rel: str, name: str, *, tag: str = "기타", order: int = 1,
         "excluded": False,
         "duration": float(min(max(duration, config.MIN_CUT_DURATION), config.MAX_CUT_DURATION)),
         "added_by": added_by,
+        "scene_type": scene,
+        "caption_hint": re.sub(r"\s+", " ", str(hint or "")).strip()[:40],
+        "clip_engine": clip_engine if clip_engine in config.CLIP_ENGINES else "",
     }
+    if src_duration is not None:
+        ph["src_duration"] = round(float(src_duration), 3)
+    return ph
 
 
 def _clean_filename(name: str) -> str:
@@ -378,6 +449,10 @@ async def analyze_url(url: str, memo: str, project_dir: Path, max_images: int = 
         return result
 
 
+def is_video_filename(filename: str) -> bool:
+    return Path(filename or "").suffix.lower() in config.VIDEO_EXTENSIONS
+
+
 def upload_photo(filename: str, data: bytes, project_dir: Path, order: int) -> dict[str, Any]:
     if not data:
         raise AnalyzeError("빈 파일입니다.")
@@ -388,6 +463,57 @@ def upload_photo(filename: str, data: bytes, project_dir: Path, order: int) -> d
     if tag == "기타":
         tag = next_tag_by_pattern(max(order - 1, 0))
     return make_photo(rel, name, tag=tag, order=order, selected=True, added_by="upload")
+
+
+def extract_video_thumb(src: Path, dst: Path) -> bool:
+    """동영상 첫 프레임을 썸네일 JPEG 로 추출한다."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        run_ffmpeg(["-y", "-i", str(src), "-frames:v", "1",
+                    "-vf", "scale='min(720,iw)':-2", "-q:v", "3", str(dst)], timeout=60)
+        return dst.exists() and dst.stat().st_size > 500
+    except FFmpegRunError:
+        return False
+
+
+def upload_video(filename: str, data: bytes, project_dir: Path, order: int) -> dict[str, Any]:
+    """짧은 동영상 클립(.mp4/.mov/.webm) 업로드 — 첫 프레임 썸네일 추출 + 메타 저장."""
+    if not data:
+        raise AnalyzeError("빈 파일입니다.")
+    ext = Path(filename or "").suffix.lower()
+    if ext not in config.VIDEO_EXTENSIONS:
+        raise AnalyzeError("동영상은 .mp4 / .mov / .webm 파일만 업로드할 수 있습니다.")
+    if len(data) > config.VIDEO_MAX_BYTES:
+        raise AnalyzeError("동영상 클립은 120MB 이하만 업로드할 수 있습니다.")
+    base = new_id(10)
+    rel = f"source/{base}{ext}"
+    out = project_dir / rel
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(data)
+    info = probe_media(out)
+    if not info.get("has_video"):
+        try:
+            out.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise AnalyzeError("동영상 파일을 재생할 수 없습니다(비디오 스트림 없음).")
+    thumb_rel = f"source/{base}_thumb.jpg"
+    thumb_ok = extract_video_thumb(out, project_dir / thumb_rel)
+    name = _clean_filename(filename)
+    tag = guess_tag(name)
+    if tag == "기타":
+        tag = next_tag_by_pattern(max(order - 1, 0))
+    src_dur = float(info.get("duration") or 0.0)
+    ph = make_photo(rel, name, tag=tag, order=order, selected=True, added_by="upload",
+                    kind="video", thumb=thumb_rel if thumb_ok else "", effect="none",
+                    duration=min(max(src_dur if src_dur > 0 else config.SAMPLE_DURATION,
+                                     config.MIN_CUT_DURATION), config.MAX_CUT_DURATION),
+                    src_duration=src_dur)
+    # 동영상은 카메라 무빙·효과 대신 9:16 세로 크롭/배속 처리
+    ph["camera"] = "zoom_in"
+    ph["effect"] = "none"
+    ph["people"] = False
+    return ph
 
 
 def create_sample_project_data(project_dir: Path) -> dict[str, Any]:
@@ -410,9 +536,11 @@ def create_sample_project_data(project_dir: Path) -> dict[str, Any]:
         else:
             tag, cam, eff = next_tag_by_pattern(i), DEFAULT_CAMERAS[i % 4], "none"
         selected = p.stem.startswith(("01", "02", "03", "04", "05", "07", "08"))
+        scene_type, caption_hint = SAMPLE_SCENE_HINTS.get(p.stem, (None, None))
         photos.append(make_photo(
             rel, p.name, tag=tag, order=i + 1, selected=selected, camera=cam, effect=eff,
             people=False, duration=config.SAMPLE_DURATION, added_by="sample",
+            scene_type=scene_type, caption_hint=caption_hint,
         ))
     return {
         "analysis": {

@@ -54,6 +54,8 @@ def default_tts_settings() -> dict[str, Any]:
         "srt_file": "",
         "ass_file": "",
         "line_times": [],
+        "cut_timeline": [],
+        "sync": False,
         "bgm": {"kind": str(s.get("default_bgm") or "none"), "file": "", "volume_db": config.BGM_VOLUME_DB},
     }
 
@@ -169,6 +171,17 @@ def load_project(pid: str) -> dict[str, Any] | None:
                         data[k][kk] = {}
                     else:
                         data[k].setdefault(kk, vv)
+        # 구버전 사진/대본 데이터 보정 (v1.2.0 필드)
+        for ph in data.get("photos") or []:
+            if isinstance(ph, dict):
+                ph.setdefault("kind", "image")
+                ph.setdefault("thumb", "")
+                ph.setdefault("scene_type", "기타")
+                ph.setdefault("caption_hint", "")
+                ph.setdefault("clip_engine", "")
+        for ln in (data.get("script") or {}).get("lines") or []:
+            if isinstance(ln, dict):
+                ln.setdefault("photo_id", None)
         return data
 
 
@@ -214,6 +227,59 @@ def _exists(pid: str, rel: str) -> bool:
         return (project_dir(pid) / rel).exists()
     except (ValueError, OSError):
         return False
+
+
+def _safe_unlink(project_dir: Path, rel: str | None) -> None:
+    """프로젝트 폴더 안의 파일만 안전하게 삭제한다."""
+    if not rel:
+        return
+    try:
+        root = project_dir.resolve()
+        target = (project_dir / rel).resolve()
+        if root == target or root not in target.parents:
+            return
+        if target.is_file():
+            target.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass
+
+
+def delete_photo(project: dict[str, Any], photo_id: str) -> dict[str, Any] | None:
+    """사진/동영상 클립 1개를 프로젝트에서 즉시 제거한다(파일·연결 클립·대본 photo_id 정리).
+
+    반환: 제거된 photo dict (없으면 None). 호출한 쪽에서 save_project 를 수행한다.
+    """
+    photos = project.get("photos") or []
+    target = next((ph for ph in photos if ph.get("id") == photo_id), None)
+    if target is None:
+        return None
+    pid = project["id"]
+    with _lock:
+        d = project_dir(pid)
+        project["photos"] = [ph for ph in photos if ph.get("id") != photo_id]
+        for i, ph in enumerate(project["photos"], 1):
+            ph["order"] = i
+        # 이 컷으로 만든 영상 클립 제거
+        video = project.get("video") or {}
+        kept_clips = []
+        for c in video.get("clips") or []:
+            if c.get("photo_id") == photo_id:
+                _safe_unlink(d, c.get("file"))
+            else:
+                kept_clips.append(c)
+        if isinstance(video, dict) and "clips" in video:
+            video["clips"] = kept_clips
+            if kept_clips:
+                video["duration"] = round(sum(float(c.get("duration") or 0) for c in kept_clips)
+                                          - max(len(kept_clips) - 1, 0) * config.CROSSFADE, 3)
+        # 대본 줄의 photo_id 연결 해제(줄 자체는 유지 → 음성 재생성 시 순서대로 재배정)
+        script = project.get("script") or {}
+        for ln in script.get("lines") or []:
+            if ln.get("photo_id") == photo_id:
+                ln["photo_id"] = None
+        _safe_unlink(d, target.get("file"))
+        _safe_unlink(d, target.get("thumb"))
+    return target
 
 
 def delete_project(pid: str) -> bool:

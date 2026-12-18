@@ -9,11 +9,15 @@
 """
 from __future__ import annotations
 
+import base64
+import io
 import json
 import re
+from pathlib import Path
 from typing import Any
 
 import httpx
+from PIL import Image, ImageOps
 
 from . import config
 
@@ -284,8 +288,178 @@ def build_captions(f: dict[str, Any], hook_title: str, hashtags: list[str],
 
 
 # --------------------------------------------------------------------------- #
-# 무료 대본 엔진 (훅 스타일별 3단계 공식)
+# v1.2.0 화면-자막 1:1 동기화 — 컷(사진/동영상)별 대본 줄 생성
 # --------------------------------------------------------------------------- #
+def _selected_photos(photos: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    sel = [p for p in (photos or []) if p.get("selected") and not p.get("excluded")]
+    return sorted(sel, key=lambda p: (p.get("order") or 0, p.get("name") or ""))
+
+
+def _has_batchim(word: str) -> bool:
+    s = (word or "").strip()
+    if not s:
+        return False
+    ch = s[-1]
+    code = ord(ch)
+    if 0xAC00 <= code <= 0xD7A3:
+        return (code - 0xAC00) % 28 != 0
+    if ch.isdigit():
+        return ch in "013678"   # 영·일·삼·육·칠·팔
+    return False
+
+
+def josa(word: str, with_batchim: str, without_batchim: str) -> str:
+    return with_batchim if _has_batchim(word) else without_batchim
+
+
+def parse_memo_clauses(memo: str | None) -> list[str]:
+    """숙소 특징 메모를 짧은 문구들로 쪼갠다 — 모든 문구가 본문 대본에 그대로 포함된다."""
+    text = re.sub(r"\s+", " ", str(memo or "").strip())
+    if not text:
+        return []
+    parts = re.split(r"(?:[\n\r]+|[·•/;|]|(?<=[.!?])\s+|,\s*|\s+-\s+)", text)
+    out: list[str] = []
+    seen: set[str] = set()
+    for p in parts:
+        c = p.strip(" -·•.,!?~")
+        c = re.sub(r"^\d+[).]\s*", "", c).strip()
+        if not c or len(re.sub(r"\s+", "", c)) < 2:
+            continue
+        key = re.sub(r"\s+", "", c)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(c)
+    return out
+
+
+def cut_phrase(cut: dict[str, Any] | None) -> str:
+    """그 컷 화면을 가장 잘 설명하는 한 마디 — 컷 한 줄 메모 → 장면 태그 순."""
+    cut = cut or {}
+    hint = re.sub(r"\s+", " ", str(cut.get("caption_hint") or "")).strip()
+    st = str(cut.get("scene_type") or "").strip()
+    if hint:
+        return hint
+    if st and st != "기타":
+        return st
+    return ""
+
+
+def _hook_line_for_cut(f: dict[str, Any], style: str, cut: dict[str, Any] | None) -> str:
+    """1번 컷 화면에 맞는 훅 한 줄(픽스텔릿의 고정 '오션뷰' 문구를 쓰지 않는다)."""
+    s = cut_phrase(cut)
+    price = f.get("price") or ""
+    if style == "pov":
+        if s:
+            return f"POV: 눈앞에 {s}{josa(s, '이', '가')} 펼쳐질 때."
+        return "POV: 아무도 모르는 숙소에서 하루를 보낼 때."
+    if style == "number":
+        if price and s:
+            return f"1박 {price}에 {s}까지 가능하다고?"
+        if price:
+            return f"1박 {price}에 이 정도라니, 말이 되요?"
+        if s:
+            return f"이 가격에 {s}{josa(s, '이라니', '라니')}, 말이 되요?"
+        return "이 가격에 이 정도 퀄리티, 흔하지 않아요."
+    if style == "emotion":
+        if s:
+            return f"{s}에서 아무 생각 없이 쉬고 싶은 날."
+        return "아무것도 안 하고 싶은 날, 딱 맞는 숙소예요."
+    if style == "twist":
+        return "잠깐! 이 숙소 예약 전에 꼭 알아야 할 점이 있어요."
+    # curiosity
+    if s:
+        return f"여기 어디인지 맞혀보세요. {s}부터 보여드릴게요."
+    return "여기 어디인지 맞혀보세요. 아직 아무도 안 알려준 숨은 숙소예요."
+
+
+def _body_line_for_cut(cut: dict[str, Any], clauses: list[str], idx: int) -> str:
+    """가운데 컷 하나당 본문 한 줄 — 그 컷의 화면 설명 + 배정된 숙소 특징 메모 문구."""
+    s = cut_phrase(cut)
+    memo = ", ".join(c for c in clauses if c)
+    if memo and s:
+        if s in memo or memo in s:
+            return f"여기 {memo}."
+        if idx % 2 == 1:
+            return f"여기 {s}, {memo}."
+        return f"{memo}! 여기 {s}{josa(s, '이에요', '예요')}."
+    if memo:
+        return f"여기 {memo}."
+    if s:
+        if idx % 3 == 0:
+            return f"여기 {s}, 그대로 담아봤어요."
+        if idx % 3 == 1:
+            return f"이어서 보여드릴 곳은 {s}{josa(s, '이에요', '예요')}."
+        return f"다음은 {s} 차례예요."
+    return "이 공간도 사진으로 담아봤어요."
+
+
+def _legacy_lines(f: dict[str, Any], style: str) -> list[dict[str, Any]]:
+    """사진 목록 없이 호출된 구버전 호환 템플릿."""
+    lines: list[dict[str, Any]] = []
+    for h in _hook_lines(f, style):
+        lines.append({"type": "hook", "text": h, "photo_id": None})
+    if f["pool"]:
+        pool_name = "인피니티 수영장" if f["infinity"] else "수영장"
+        lines.append({"type": "body", "text": f"눈앞에 펼쳐진 {pool_name}, 물빛이 진짜 예술이에요.", "photo_id": None})
+    if f["ocean"]:
+        lines.append({"type": "body", "text": "노을 질 땐 바다가 그대로 한 폭의 풍경이 되요.", "photo_id": None})
+    lines.append({"type": "body", "text": "객실에 누우면 정면으로 오션뷰가 펼쳐져요." if f["ocean"] else "객실은 깔끔하고 아늑해서 푹 쉬어지터라고요.", "photo_id": None})
+    lines.append({"type": "cta", "text": _cta_line(f, style), "photo_id": None})
+    return lines
+
+
+def generate_script_free(analysis: dict[str, Any], photos: list[dict[str, Any]] | None = None,
+                         hook_style: str | None = None) -> dict[str, Any]:
+    """선택한 컷 수·순서에 1:1 로 맞춘 대본 + 오프닝 타이틀 + 플랫폼 캐션.
+
+    - 1번 컷 = 훜/오프닝, 2~N-1번 컷 = 각 컷의 scene_type·caption_hint + 숙소 특징 메모 문구(순서대로),
+      마지막 컷 = CTA. 모든 대본 줄에는 해당 컷 photo_id 가 연결된다.
+    """
+    style = hook_style if hook_style in HOOK_STYLE_IDS else config.DEFAULT_HOOK_STYLE
+    f = detect_features(analysis, photos)
+    cuts = _selected_photos(photos)
+    clauses = parse_memo_clauses(analysis.get("memo") or "")
+    title = build_hook_title(f, style)
+    hashtags = _build_hashtags(f)
+    captions = build_captions(f, title, hashtags, style)
+    lines: list[dict[str, Any]] = []
+    n = len(cuts)
+    if n == 0:
+        lines = _legacy_lines(f, style)
+    else:
+        alloc: dict[int, list[str]] = {i: [] for i in range(n)}
+        mid = list(range(1, n - 1)) if n >= 3 else []
+        if clauses and mid:
+            m = len(mid)
+            for j, cl in enumerate(clauses):
+                gi = j if len(clauses) <= m else min(j * m // len(clauses), m - 1)
+                alloc[mid[gi]].append(cl)
+        elif clauses:
+            # 1~2컷이면 훜 한 줄에 메모 문구를 모두 포함
+            alloc[0] = list(clauses)
+        if n == 1:
+            memo_t = ", ".join(alloc[0])
+            text = " ".join(x for x in ((memo_t + "!") if memo_t else "", _cta_line(f, style)) if x)
+            lines.append({"type": "cta", "text": text, "photo_id": cuts[0]["id"]})
+        else:
+            hook_t = _hook_line_for_cut(f, style, cuts[0])
+            if n == 2 and alloc[0]:
+                hook_t = hook_t.rstrip(".") + ". " + ", ".join(alloc[0]) + "."
+            lines.append({"type": "hook", "text": hook_t, "photo_id": cuts[0]["id"]})
+            for i in mid:
+                lines.append({"type": "body", "text": _body_line_for_cut(cuts[i], alloc[i], i),
+                              "photo_id": cuts[i]["id"]})
+            lines.append({"type": "cta", "text": _cta_line(f, style), "photo_id": cuts[-1]["id"]})
+    return {
+        "lines": lines,
+        "hashtags": hashtags,
+        "hook_title": title,
+        "hook_style": style,
+        "captions": captions,
+    }
+
+
 def _hook_lines(f: dict[str, Any], style: str) -> list[str]:
     ocean, pool, infinity, price = f["ocean"], f["pool"], f["infinity"], f["price"]
     if style == "pov":
@@ -345,71 +519,20 @@ def _cta_line(f: dict[str, Any], style: str) -> str:
     return f"정답은 {acom}! 나중에 가려면 저장해두고 댓글 남겨주세요."
 
 
-def generate_script_free(analysis: dict[str, Any], photos: list[dict[str, Any]] | None = None,
-                         hook_style: str | None = None) -> dict[str, Any]:
-    """훅 스타일별 백코치 3단계 공식 템플릿 대본 + 오프닝 타이틀 + 플랫폼 캡션."""
-    style = hook_style if hook_style in HOOK_STYLE_IDS else config.DEFAULT_HOOK_STYLE
-    f = detect_features(analysis, photos)
-    lines: list[dict[str, str]] = []
-
-    def add(kind: str, text: str) -> None:
-        lines.append({"type": kind, "text": text})
-
-    # ① 훅 (선택한 바이럴 훅 스타일)
-    for h in _hook_lines(f, style):
-        add("hook", h)
-
-    # ② 물 · 객실 · 특징 소구점
-    if f["pool"]:
-        pool_name = "인피니티 수영장" if f["infinity"] else "수영장"
-        add("body", f"눈앞에 펼쳐진 {pool_name}, 물빛이 진짜 예술이에요.")
-    if f["ocean"]:
-        add("body", "노을 질 땐 바다가 그대로 한 폭의 풍경이 돼요.")
-    add("body", "객실에 누우면 정면으로 오션뷰가 펼쳐져요." if f["ocean"] else "객실은 깔끔하고 아늑해서 푹 쉬어지더라고요.")
-    if f["jacuzzi"] and f["breakfast"]:
-        add("body", "밤엔 야외 자쿠지에 몸을 담그고, 아침엔 테라스에서 조식을 즐겨요.")
-    elif f["jacuzzi"]:
-        add("body", "밤엔 야외 자쿠지에 몸을 담그면 피로가 싹 풀려요.")
-    elif f["breakfast"]:
-        add("body", "아침엔 테라스에서 조식 한 상, 여유가 그대로 느껴져요.")
-    elif f["bbq"]:
-        add("body", "저녁엔 바베큐 파티까지, 하루가 짧게 느껴져요.")
-    elif f["private"]:
-        add("body", "독채라 우리끼리 온전히 쉴 수 있어요.")
-    if style == "number" and f["price"]:
-        add("body", f"주말 1박 {f['price']}대면 가성비는 거의 최고예요.")
-    if style == "twist":
-        if f["price"]:
-            add("body", f"특히 성수기 주말 {f['price']} 요금은 조기 마감되니 예약 전 꼭 확인하세요.")
-        else:
-            add("body", "특히 성수기 주말은 조기 마감되니 예약 전 날짜와 조건 꼭 확인하세요.")
-
-    # ③ 저장 · 댓글 유도 CTA
-    add("cta", _cta_line(f, style))
-
-    title = build_hook_title(f, style)
-    hashtags = _build_hashtags(f)
-    captions = build_captions(f, title, hashtags, style)
-    return {
-        "lines": lines,
-        "hashtags": hashtags,
-        "hook_title": title,
-        "hook_style": style,
-        "captions": captions,
-    }
-
-
 _SYSTEM_PROMPT = (
     "너는 한국어 여행 숏폼(쇼츠/릴스/틱톡) 대본 작가다. 조회수가 잘 나오는 '백코치 3단계 공식'을 따른다.\n"
-    "① 지역·숙소명을 숨긴 훅 1~2문장 → ② 물·객실·시그니처(특징) 소구점 3~4문장 → ③ 저장·댓글 유도 CTA 1~2문장.\n"
-    "규칙: 한 줄은 45자 이내의 말하듯 자연스러운 한국어 문장 하나. 이모지·해시태그·따옴표 강조 금지. 전체 7~8줄. "
+    "① 지역·숙소명을 숨긴 훜 1문장 → ② 각 컷 화면에 실제로 보이는 것 + 숙소 특징 메모 소구점 → ③ 저장·댓글 유도 CTA 1문장.\n"
+    "가장 중요한 규칙: 사용자가 고른 컷 수와 lines 배열 길이가 정확히 같아야 하며, i번째 줄은 첨부된 i번째 컷 이미지와 1:1 로 대응한다. "
+    "각 컷 이미지를 실제로 보고, 그 화면에 보이는 것과 그 컷의 장면 태그·컷 한 줄 메모만 묘사하라. 보이지 않는 시설·풍경을 지어내지 말라.\n"
+    "‘특징 메모 핵심 문구’로 주어진 문구는 빠짐없이 본문 줄들에 그대로(문구 그대로) 포함하라.\n"
+    "규칙: 한 줄은 45자 이내의 말하듯 자연스러운 한국어 문장 하나. 이모지·해시태그·따옴표 강조 금지. "
     "지역과 숙소 이름은 CTA에서만 공개한다.\n"
-    "훅 스타일을 반드시 따르라 — 호기심 갭(curiosity): 정체·지역을 숨겨 궁금증 유발 / POV(pov): 'POV:' 1인칭 시점 / "
+    "훜 스타일을 반드시 따르라 — 호기심 갭(curiosity): 정체·지역을 숨겨 궁금증 유발 / POV(pov): 'POV:' 1인칭 시점 / "
     "숫자·가성비(number): 가격·숫자 강조 / 공감·감성(emotion): 휴식·힐링 감정 자극 / 반전·주의(twist): 예약 전 주의점.\n"
-    "hook_title 은 화면에 크게 띄울 오프닝 훅 타이틀로, 공백 포함 15자 이내의 짧고 강한 문구다.\n"
+    "hook_title 은 화면에 크게 띄울 오프닝 훜 타이틀로, 공백 포함 15자 이내의 짧고 강한 문구다.\n"
     "hashtags 는 핵심 해시태그 6~8개, captions 는 인스타그램 릴스·틱톡·유튜브 쇼츠에 그대로 붙여넣을 업로드 캡션이다.\n"
     "반드시 아래 JSON 형식만 출력한다.\n"
-    '{"hook_title":"15자 이내 훅 타이틀","lines":[{"type":"hook","text":"..."},{"type":"body","text":"..."},'
+    '{"hook_title":"15자 이내 훜 타이틀","lines":[{"type":"hook","text":"..."},{"type":"body","text":"..."},'
     '{"type":"cta","text":"..."}],"hashtags":["#여행","#숙소"],'
     '"captions":{"instagram":"캡션 문장","tiktok":"캡션 문장","shorts":"캡션 문장"}}'
 )
@@ -420,22 +543,59 @@ def _build_user_prompt(analysis: dict[str, Any], photos: list[dict[str, Any]] | 
     style = hook_style if hook_style in HOOK_STYLE_IDS else config.DEFAULT_HOOK_STYLE
     meta = hook_style_meta(style)
     f = detect_features(analysis, photos)
-    tag_counts: dict[str, int] = {}
-    for p in photos or []:
-        if p.get("selected") and not p.get("excluded"):
-            tag_counts[p.get("tag", "기타")] = tag_counts.get(p.get("tag", "기타"), 0) + 1
+    cuts = _selected_photos(photos)
+    clauses = parse_memo_clauses(analysis.get("memo") or "")
+    cut_info = []
+    for i, c in enumerate(cuts, 1):
+        cut_info.append({
+            "컷": i,
+            "종류": "동영상 클립" if c.get("kind") == "video" else "사진",
+            "장면 태그": c.get("scene_type") or "기타",
+            "컷 한 줄 메모": c.get("caption_hint") or "",
+            "첨부": f"컷 {i} 이미지",
+        })
     info = {
-        "숙소명(참고용, 훅에서는 숨김)": _clean_title(analysis.get("title") or ""),
+        "숙소명(참고용, 훜에서는 숨김)": _clean_title(analysis.get("title") or ""),
         "지역(CTA에서만 공개)": f["region"] or "미상",
         "소개": analysis.get("description") or "",
         "숙소 특징 메모": analysis.get("memo") or "",
-        "사진 구성": tag_counts,
-        "추정 특징": {k: f[k] for k in ("pool", "infinity", "ocean", "jacuzzi", "breakfast", "private", "bbq", "price") if f[k]},
-        "선택한 훅 스타일": {"id": style, "label": meta["label"], "설명": meta["desc"], "예시": meta["examples"]},
+        "특징 메모 핵심 문구(반드시 본문 대본에 그대로 포함)": clauses,
+        "선택한 컷 구성(화면 순서 = 대본 줄 순서, 1:1)": cut_info,
+        "선택한 훜 스타일": {"id": style, "label": meta["label"], "설명": meta["desc"], "예시": meta["examples"]},
     }
-    return ("아래 숙소 정보와 훅 스타일로 쇼츠 대본 JSON을 만들어라. "
-            "hook_title 은 15자 이내, captions 는 플랫폼별 업로드용 캡션으로 써라.\n"
-            + json.dumps(info, ensure_ascii=False, indent=2))
+    n = len(cuts)
+    return (
+        f"아래 숙소 정보로 쇼츠 대본 JSON을 만들어라.\n"
+        f"매우 중요: 선택한 컷은 총 {n}개이고, lines 배열은 정확히 {n}줄이어야 한다. i번째 줄은 첨부된 i번째 컷 이미지와 1:1 로 대응한다.\n"
+        f"- 1번째 줄(type=hook): 1번째 컷 이미지에 맞는 훜. 지역·숙소명은 숨긴다.\n"
+        f"- 2번째~{max(n - 1, 1)}번째 줄(type=body): 해당 컷 이미지에 실제로 보이는 것만 묘사하고 그 컷의 장면 태그·컷 한 줄 메모를 반영한다.\n"
+        f"- 마지막 줄(type=cta): 저장·댓글 유도와 지역·숙소 공개.\n"
+        "- ‘특징 메모 핵심 문구’는 빠짐없이 본문 줄들에 문구 그대로 포함한다.\n"
+        "- hook_title 은 15자 이내, captions 는 플랫폼별 업로드용 캡션으로 써라.\n"
+        + json.dumps(info, ensure_ascii=False, indent=2)
+    )
+
+
+def _cut_image_part(project_dir: Path | str | None, cut: dict[str, Any]) -> tuple[str, str] | None:
+    """선택한 컷의 실제 이미지(동영상이면 추출 썸네일)를 멀티모달 입력용 JPEG base64 로 만든다."""
+    if not project_dir:
+        return None
+    rel = cut.get("thumb") if cut.get("kind") == "video" and cut.get("thumb") else cut.get("file")
+    if not rel:
+        return None
+    try:
+        root = Path(project_dir).resolve()
+        p = (Path(project_dir) / rel).resolve()
+        if root not in p.parents or not p.exists():
+            return None
+        im = Image.open(p)
+        im = ImageOps.exif_transpose(im).convert("RGB")
+        im.thumbnail((768, 768), Image.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=78)
+        return "image/jpeg", base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _parse_llm_json(text: str) -> dict[str, Any]:
@@ -486,11 +646,60 @@ def _parse_llm_json(text: str) -> dict[str, Any]:
     }
 
 
+def _align_lines_to_cuts(llm_lines: list[dict[str, Any]], analysis: dict[str, Any],
+                         photos: list[dict[str, Any]] | None, style: str) -> list[dict[str, Any]]:
+    """LLM 대본 줄을 선택한 컷 수·순서에 1:1 로 맞춘다(photo_id 연결 · 부족분 보충)."""
+    cuts = _selected_photos(photos)
+    n = len(cuts)
+    if n == 0:
+        return llm_lines
+    backup = generate_script_free(analysis, photos, style)["lines"]
+    lines = [dict(ln) for ln in llm_lines if (ln.get("text") or "").strip()]
+    if len(lines) > n:
+        head = lines[:n - 1]
+        tail = lines[n - 1:]
+        last = dict(tail[-1])
+        extra = " ".join(str(l.get("text") or "").strip() for l in tail[:-1] if l.get("text"))
+        if extra and len(head) >= 2:
+            head[-1] = dict(head[-1])
+            head[-1]["text"] = (str(head[-1].get("text") or "").rstrip(" .") + " " + extra).strip()[:200]
+        lines = head + [last]
+    elif len(lines) < n:
+        for i in range(len(lines), n):
+            lines.append(dict(backup[i]))
+    out: list[dict[str, Any]] = []
+    for i, ln in enumerate(lines[:n]):
+        t = "hook" if i == 0 else ("cta" if i == n - 1 else "body")
+        out.append({"type": t, "text": re.sub(r"\s+", " ", str(ln.get("text") or "")).strip(),
+                    "photo_id": cuts[i]["id"]})
+    return out
+
+
+def _ensure_memo_in_lines(lines: list[dict[str, Any]], clauses: list[str]) -> None:
+    """특징 메모 핵심 문구가 빠짐없이 본문 줄에 직접 포함되게 보장한다."""
+    if not clauses or not lines:
+        return
+    mids = lines[1:-1] if len(lines) >= 3 else lines
+    if not mids:
+        mids = lines
+    for cl in clauses:
+        norm_cl = re.sub(r"\s+", "", cl)
+        joined = re.sub(r"\s+", "", " ".join(str(l.get("text") or "") for l in mids))
+        if norm_cl in joined:
+            continue
+        tgt = min(mids, key=lambda l: len(str(l.get("text") or "")))
+        txt = str(tgt.get("text") or "").rstrip(" .!")
+        tgt["text"] = re.sub(r"\s+", " ", f"{txt}, {cl}.").strip()[:200]
+
+
 def _finalize_script(out: dict[str, Any], analysis: dict[str, Any], photos: list[dict[str, Any]] | None,
                      hook_style: str | None) -> dict[str, Any]:
-    """LLM/무료 결과 모두 hook_title(15자) · hashtags(6~8개) · captions 구조를 보장한다."""
+    """LLM/무료 결과 모두 1:1 컷 정렬 · hook_title(15자) · hashtags(6~8개) · captions 구조를 보장한다."""
     style = hook_style if hook_style in HOOK_STYLE_IDS else config.DEFAULT_HOOK_STYLE
     f = detect_features(analysis, photos)
+    if out.get("lines") and _selected_photos(photos):
+        out["lines"] = _align_lines_to_cuts(out.get("lines") or [], analysis, photos, style)
+        _ensure_memo_in_lines(out["lines"], parse_memo_clauses(analysis.get("memo") or ""))
     title = fit_hook_title(out.get("hook_title") or "") or build_hook_title(f, style)
     hashtags = _pad_hashtags(out.get("hashtags") or _build_hashtags(f), f)
     raw_caps = out.get("captions") if isinstance(out.get("captions"), dict) else {}
@@ -519,15 +728,31 @@ def _finalize_script(out: dict[str, Any], analysis: dict[str, Any], photos: list
 
 
 async def generate_script_llm(provider: str, analysis: dict[str, Any], photos: list[dict[str, Any]],
-                              settings: dict[str, Any], hook_style: str | None = None) -> dict[str, Any]:
+                              settings: dict[str, Any], hook_style: str | None = None,
+                              project_dir: Path | str | None = None) -> dict[str, Any]:
     user_prompt = _build_user_prompt(analysis, photos, hook_style)
+    cuts = _selected_photos(photos)
+    images: list[tuple[int, str, str]] = []
+    for i, cut in enumerate(cuts, 1):
+        part = _cut_image_part(project_dir, cut)
+        if part:
+            images.append((i, part[0], part[1]))
     if provider == "openai":
         key = config.get_api_key("openai", settings)
         if not key:
             raise ScriptError("OpenAI API 키가 설정되어 있지 않습니다. 설정 화면에서 입력하거나 무료 백코치 공식을 선택해 주세요.")
         model = settings.get("openai_model") or "gpt-4o-mini"
+        if images:
+            blocks: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
+            for ci, mime, b64 in images:
+                blocks.append({"type": "text", "text": f"컷 {ci} 이미지"})
+                blocks.append({"type": "image_url",
+                               "image_url": {"url": f"data:{mime};base64,{b64}", "detail": "low"}})
+            user_content: Any = blocks
+        else:
+            user_content = user_prompt
         try:
-            async with httpx.AsyncClient(timeout=90) as client:
+            async with httpx.AsyncClient(timeout=120) as client:
                 r = await client.post(
                     "https://api.openai.com/v1/chat/completions",
                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -537,7 +762,7 @@ async def generate_script_llm(provider: str, analysis: dict[str, Any], photos: l
                         "response_format": {"type": "json_object"},
                         "messages": [
                             {"role": "system", "content": _SYSTEM_PROMPT},
-                            {"role": "user", "content": user_prompt},
+                            {"role": "user", "content": user_content},
                         ],
                     },
                 )
@@ -555,13 +780,17 @@ async def generate_script_llm(provider: str, analysis: dict[str, Any], photos: l
             raise ScriptError("Gemini API 키가 설정되어 있지 않습니다. 설정 화면에서 입력하거나 무료 백코치 공식을 선택해 주세요.")
         model = settings.get("gemini_model") or "gemini-2.5-flash"
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        parts: list[dict[str, Any]] = [{"text": user_prompt}]
+        for ci, mime, b64 in images:
+            parts.append({"text": f"컷 {ci} 이미지"})
+            parts.append({"inline_data": {"mime_type": mime, "data": b64}})
         body = {
             "system_instruction": {"parts": [{"text": _SYSTEM_PROMPT}]},
-            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {"temperature": 0.85, "responseMimeType": "application/json"},
         }
         try:
-            async with httpx.AsyncClient(timeout=90) as client:
+            async with httpx.AsyncClient(timeout=120) as client:
                 r = await client.post(url, headers={"x-goog-api-key": key, "Content-Type": "application/json"}, json=body)
         except httpx.HTTPError as exc:
             raise ScriptError(f"Gemini 요청 실패: {exc}") from exc
@@ -569,8 +798,8 @@ async def generate_script_llm(provider: str, analysis: dict[str, Any], photos: l
             raise ScriptError(f"Gemini 오류 (HTTP {r.status_code}): {r.text[:300]}")
         data = r.json()
         try:
-            parts = data["candidates"][0]["content"]["parts"]
-            content = "".join(p.get("text", "") for p in parts)
+            rparts = data["candidates"][0]["content"]["parts"]
+            content = "".join(p.get("text", "") for p in rparts)
         except (KeyError, IndexError) as exc:
             raise ScriptError(f"Gemini 응답 형식이 예상과 다릅니다: {str(data)[:200]}") from exc
         out = _finalize_script(_parse_llm_json(content), analysis, photos, hook_style)
@@ -580,14 +809,15 @@ async def generate_script_llm(provider: str, analysis: dict[str, Any], photos: l
 
 
 async def generate_script(provider: str, analysis: dict[str, Any], photos: list[dict[str, Any]],
-                          settings: dict[str, Any], hook_style: str | None = None) -> dict[str, Any]:
+                          settings: dict[str, Any], hook_style: str | None = None,
+                          project_dir: Path | str | None = None) -> dict[str, Any]:
     style = hook_style if hook_style in HOOK_STYLE_IDS else config.DEFAULT_HOOK_STYLE
     if provider == "free":
         out = generate_script_free(analysis, photos, style)
         out["provider"] = "free"
         return out
     if provider in ("openai", "gemini"):
-        return await generate_script_llm(provider, analysis, photos, settings, style)
+        return await generate_script_llm(provider, analysis, photos, settings, style, project_dir=project_dir)
     raise ScriptError(f"지원하지 않는 대본 제공자입니다: {provider}")
 
 

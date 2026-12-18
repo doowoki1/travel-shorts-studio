@@ -167,6 +167,45 @@ def cue_duration(cues: list[dict[str, Any]]) -> float:
     return max((c["end"] for c in cues), default=0.0)
 
 
+TAG_POS_X = config.HINT_TAG_X
+TAG_POS_Y = config.HINT_TAG_Y + 6
+
+
+def write_tag_ass(events: list[dict[str, Any]], path: Path) -> Path:
+    """v1.2.0 컷 포인트 태그 레이어(좌상단 미니 배지) — 예: ● 실내 온수풀
+
+    events: [{start, end, text}] — 각 컷이 화면에 보이는 구간 동안만 표시한다.
+    libass 로 그리므로 추가 입력 스트림 없이 가볍게 번인된다.
+    """
+    header = f"""[Script Info]
+Title: AI 여행 쇼츠 스튜디오 컷 포인트 태그
+ScriptType: v4.00+
+PlayResX: {config.VIDEO_W}
+PlayResY: {config.VIDEO_H}
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Tag,Noto Sans CJK KR,40,&H00FFFFFF,&H00FFFFFF,&H301A0E0A,&H80000000,-1,0,0,0,100,100,0,0,3,12,0,7,{TAG_POS_X},{TAG_POS_X},96,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    rows = []
+    for ev in events:
+        txt = _ass_escape(str(ev.get("text") or "").strip())
+        if not txt:
+            continue
+        # ● 핀 대체 점을 코랄색으로 (ASS 색은 &HBBGGRR&)
+        body = f"{{\\an7\\pos({TAG_POS_X},{TAG_POS_Y})\\c&H4A6BFF&}}●{{\\c&HFFFFFF&}} {txt}"
+        rows.append(f"Dialogue: 0,{_ass_time(float(ev['start']))},{_ass_time(float(ev['end']))},Tag,,0,0,0,,{body}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
+    return path
+
+
 def estimate_audio_duration(lines: list[dict[str, Any]], rate: float = 1.2) -> float:
     """대략적인 예상 길이(초). 한국어 Edge-TTS 실측 기준 — 공백 제외 글자당 약 0.14초 / 속도배율 + 줄당 0.28초."""
     chars = sum(visible_len(ln.get("text", "")) for ln in lines)

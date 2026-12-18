@@ -32,7 +32,27 @@ AUDIO_RATE = 44100
 SAMPLE_DURATION = 3.0          # 기본 컷 길이(초)
 MIN_CUT_DURATION, MAX_CUT_DURATION = 2.5, 3.5
 CUT_HARD_MIN, CUT_HARD_MAX = 1.2, 6.0   # 바이럴 템포(첫 컷 1.8초 등)까지 허용하는 절대 범위
+CUT_RENDER_MAX = 15.0          # 화면-자막 1:1 동기화 컷 렌더링 절대 상한(긴 대본 줄 대비)
 CROSSFADE = 0.35               # 클립 간 크로스페이드(초)
+
+# v1.2.0 화면-자막 1:1 동기화
+SYNC_CUT_MIN = 1.8             # 컷 최소 길이(초) — 컷 길이 = max(1.8, 음성 길이 + 크로스페이드 + 0.15)
+SYNC_CUT_TAIL = 0.15           # 음성이 끝난 뒤 컷이 넘어가기까지 여유(초)
+AUDIO_LEAD = 0.12              # 컷 시작 → 해당 컷 음성 시작 지연(초, 전환 페이드 여유)
+
+# v1.2.0 무료 모드 전환 효과 (컷 순서대로 번갈아 적용)
+XFADE_TRANSITIONS: list[str] = ["zoomin", "smoothup", "wipeleft", "fadewhite", "circleopen", "fade"]
+
+# v1.2.0 컷 장면 태그 · 클립당 영상 엔진 선택
+SCENE_TYPES: list[str] = [
+    "야외 수영장", "실내 온수풀", "객실/침실", "오션뷰/전망", "자쿠지/스파", "테라스/조식", "외관/야경", "기타",
+]
+CLIP_ENGINES: list[str] = ["", "free", "veo", "kling", "runway"]   # "" = 프로젝트 기본 엔진(자동)
+VIDEO_EXTENSIONS = (".mp4", ".mov", ".webm")
+VIDEO_MAX_BYTES = 120 * 1024 * 1024    # 동영상 클립 업로드 상한
+VIDEO_CLIP_MAX_SOURCE = 3.5            # 동영상 클립은 원본 최대 3.5초 구간만 사용(배속·슬로우로 컷 길이에 맞춤)
+HINT_TAG_X = 44                        # 컷 포인트 태그 좌상단 x
+HINT_TAG_Y = 104                       # 우측 상단 광고 배지(y=96)와 같은 줄, 겹치지 않게 좌측 배치
 
 # 바이럴 공식 기본값 (100만 뷰 여행·호텔 릴스/틱톡 분석 반영)
 DEFAULT_PACING = "viral_fast"          # 컷 리듬 프리셋 기본값

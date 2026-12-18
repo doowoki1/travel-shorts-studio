@@ -44,7 +44,14 @@ def project_public(project: dict[str, Any]) -> dict[str, Any]:
     pid = project["id"]
     p = copy.deepcopy(project)
     for ph in p.get("photos") or []:
-        ph["url"] = _media_url(pid, ph.get("file"))
+        is_video = ph.get("kind") == "video"
+        if is_video:
+            ph["thumb"] = ph.get("thumb") or ""
+            ph["url"] = _media_url(pid, ph.get("thumb") or ph.get("file"))
+            ph["video_url"] = _media_url(pid, ph.get("file"))
+        else:
+            ph["url"] = _media_url(pid, ph.get("file"))
+            ph["video_url"] = None
     v = p.get("video") or {}
     for c in v.get("clips") or []:
         c["url"] = _media_url(pid, c.get("file"))
@@ -317,16 +324,22 @@ async def api_upload(pid: str, files: list[UploadFile] = File(...), memo: str | 
         p["analysis"]["memo"] = memo.strip()[:2000]
     photos = p.get("photos") or []
     if len(photos) + len(files) > 20:
-        raise HTTPException(status_code=400, detail="사진은 프로젝트당 최대 20장까지 보관할 수 있습니다.")
+        raise HTTPException(status_code=400, detail="사진·동영상 클립은 프로젝트당 최대 20개까지 보관할 수 있습니다.")
     added = 0
+    added_videos = 0
     for f in files:
         data = await f.read()
         if not data:
             continue
+        fname = f.filename or "photo.jpg"
         try:
-            ph = analyzer.upload_photo(f.filename or "photo.jpg", data, project_dir, len(photos) + 1)
+            if analyzer.is_video_filename(fname):
+                ph = analyzer.upload_video(fname, data, project_dir, len(photos) + 1)
+                added_videos += 1
+            else:
+                ph = analyzer.upload_photo(fname, data, project_dir, len(photos) + 1)
         except analyzer.AnalyzeError as exc:
-            raise HTTPException(status_code=400, detail=f"{f.filename}: {exc}") from exc
+            raise HTTPException(status_code=400, detail=f"{fname}: {exc}") from exc
         photos.append(ph)
         added += 1
     p["photos"] = photos
@@ -335,13 +348,37 @@ async def api_upload(pid: str, files: list[UploadFile] = File(...), memo: str | 
         if not a.get("source"):
             a["source"] = "upload"
         a["blocked"] = False
-        a["message"] = f"사진 {added}장이 추가되었습니다. 사진방에서 순서와 컷 옵션을 정해 보세요."
+        added_photos = added - added_videos
+        parts = []
+        if added_photos:
+            parts.append(f"사진 {added_photos}장")
+        if added_videos:
+            parts.append(f"동영상 클립 {added_videos}개")
+        a["message"] = f"{'·'.join(parts)}가 추가되었습니다. 사진방에서 순서와 컷 옵션을 정해 보세요."
         if not p["title"] or p["title"] == "새 여행 쇼츠":
             p["title"] = "여행 숙소 쇼츠"
         a["region"] = script_engine.detect_region(a)
         p["stage"] = "photos"
     store.save_project(p)
-    return {"project": project_public(p), "added": added}
+    return {"project": project_public(p), "added": added, "added_videos": added_videos}
+
+
+@app.delete("/api/projects/{pid}/photos/{photo_id}")
+async def api_delete_photo(pid: str, photo_id: str):
+    """분석실·사진방에서 사진/동영상 클립 1개를 즉시 삭제한다."""
+    p = _load(pid)
+    before_selected = [ph.get("id") for ph in composer.selected_photos(p)]
+    removed = store.delete_photo(p, photo_id)
+    if removed is None:
+        raise HTTPException(status_code=404, detail="사진을 찾을 수 없습니다.")
+    after_selected = [ph.get("id") for ph in composer.selected_photos(p)]
+    if before_selected != after_selected and p.get("tts", {}).get("audio_file"):
+        p["tts"]["stale"] = True
+    a = p["analysis"]
+    if not (p.get("photos") or []):
+        a["message"] = "남은 사진이 없습니다. 사진을 분석하거나 업로드해 주세요."
+    store.save_project(p)
+    return {"project": project_public(p), "deleted": photo_id}
 
 
 # --------------------------------------------------------------------------- #
@@ -374,7 +411,8 @@ async def api_patch_video_options(pid: str, payload: VideoOptionsRequest):
     return {"project": project_public(p)}
 
 
-PHOTO_FIELDS = ("tag", "selected", "camera", "effect", "people", "excluded", "duration")
+PHOTO_FIELDS = ("tag", "selected", "camera", "effect", "people", "excluded", "duration",
+                "scene_type", "caption_hint", "clip_engine")
 
 
 @app.patch("/api/projects/{pid}/photos")
@@ -382,6 +420,7 @@ async def api_patch_photos(pid: str, payload: PhotosPatch):
     p = _load(pid)
     if payload.memo is not None:
         p["analysis"]["memo"] = payload.memo.strip()[:2000]
+    before_selected = [ph.get("id") for ph in composer.selected_photos(p)]
     by_id = {ph["id"]: ph for ph in p.get("photos") or []}
     ordered: list[dict[str, Any]] = []
     for idx, incoming in enumerate(payload.photos, 1):
@@ -397,6 +436,9 @@ async def api_patch_photos(pid: str, payload: PhotosPatch):
         cur["people"] = bool(cur.get("people"))
         cur["excluded"] = bool(cur.get("excluded"))
         cur["selected"] = bool(cur.get("selected")) and not cur["excluded"]
+        cur["scene_type"] = cur.get("scene_type") if cur.get("scene_type") in config.SCENE_TYPES else "기타"
+        cur["caption_hint"] = re.sub(r"\s+", " ", str(cur.get("caption_hint") or "")).strip()[:40]
+        cur["clip_engine"] = cur.get("clip_engine") if cur.get("clip_engine") in config.CLIP_ENGINES else ""
         cur["order"] = idx
         try:
             cur["duration"] = video_engine.clamp_photo_duration(float(cur.get("duration", config.SAMPLE_DURATION)))
@@ -411,7 +453,10 @@ async def api_patch_photos(pid: str, payload: PhotosPatch):
             ordered.append(ph)
     p["photos"] = ordered
     p["analysis"]["region"] = script_engine.detect_region(p["analysis"])
-    # 사진 옵션이 바뀌면 기존 클립은 오래된 것 → 다음 생성에서 갱신됨
+    # 선택한 컷(개수·순서)이 바뀌면 기존 동기화 타임라인은 오래된 상태 → 음성·자막 재생성 안내
+    after_selected = [ph.get("id") for ph in composer.selected_photos(p)]
+    if before_selected != after_selected and (p.get("tts") or {}).get("audio_file"):
+        p["tts"]["stale"] = True
     store.save_project(p)
     return {"project": project_public(p)}
 
@@ -441,39 +486,91 @@ class VideoGenerateRequest(BaseModel):
     provider: str | None = None
 
 
-def _generate_free_clips(project: dict[str, Any], project_dir: Path) -> dict[str, Any]:
-    photos = composer.selected_photos(project)
-    if not photos:
-        raise HTTPException(status_code=400, detail="선택된 사진이 없습니다.")
-    v = project.get("video") or {}
-    pacing = v.get("pacing") if v.get("pacing") in video_engine.PACINGS else config.DEFAULT_PACING
-    color_grade = v.get("color_grade") if v.get("color_grade") in video_engine.COLOR_GRADES else config.DEFAULT_COLOR_GRADE
+def _planned_cut_durations(project: dict[str, Any], photos: list[dict[str, Any]], pacing: str) -> list[float]:
+    """영상실 미리보기 클립 길이 — 동기화 타임라인이 있으면 그 길이를 그대로 쓴다."""
+    tts = project.get("tts") or {}
+    timeline = tts.get("cut_timeline") or []
+    ids = [ph.get("id") for ph in photos]
+    if (timeline and not tts.get("stale") and len(timeline) == len(photos)
+            and [t.get("photo_id") for t in timeline] == ids):
+        return [video_engine.clamp_duration(float(t.get("duration") or config.SYNC_CUT_MIN)) for t in timeline]
     n = len(photos)
     lines = (project.get("script") or {}).get("lines") or []
-    rate = float((project.get("tts") or {}).get("rate") or 1.2)
+    rate = float(tts.get("rate") or 1.2)
     custom = [float(ph.get("duration", config.SAMPLE_DURATION)) for ph in photos]
     if lines:
         est_audio = subtitles.estimate_audio_duration(lines, rate)
     else:
         base = video_engine.base_pattern(n, pacing)
         est_audio = max(sum(base) - max(n - 1, 0) * config.CROSSFADE - 0.20, 1.0)
-    durs = video_engine.compute_durations(n, est_audio, pacing, custom)
+    return video_engine.compute_durations(n, est_audio, pacing, custom)
+
+
+async def _generate_clips(project: dict[str, Any], project_dir: Path, default_provider: str,
+                          settings: dict[str, Any]) -> dict[str, Any]:
+    """컷별 엔진 선택(clip_engine)을 지키며 무료 FFmpeg / 유료 AI 영상 클립을 섞어 생성한다.
+
+    clip_engine 이 비어 있으면 프로젝트 기본 엔진(default_provider)을 사용한다.
+    """
+    photos = composer.selected_photos(project)
+    if not photos:
+        raise HTTPException(status_code=400, detail="선택된 사진이 없습니다.")
+    v = project.get("video") or {}
+    pacing = v.get("pacing") if v.get("pacing") in video_engine.PACINGS else config.DEFAULT_PACING
+    color_grade = v.get("color_grade") if v.get("color_grade") in video_engine.COLOR_GRADES else config.DEFAULT_COLOR_GRADE
+    durs = _planned_cut_durations(project, photos, pacing)
+    adapters: dict[str, Any] = {}
     clips: list[dict[str, Any]] = []
     log: list[str] = []
+    engines_used: list[str] = []
     for i, ph in enumerate(photos):
+        engine = ph.get("clip_engine") or default_provider or "free"
+        if engine not in ("free", "veo", "kling", "runway"):
+            engine = "free"
+        engines_used.append(engine)
         out = project_dir / "clips" / f"clip_{i + 1:02d}.mp4"
-        try:
-            rec = video_engine.render_clip(project_dir, ph, out, duration=durs[i], index=i, log=log,
-                                           color_grade=color_grade)
-        except FFmpegNotFoundError as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=f"{i + 1}번째 컷 렌더링 실패: {exc}") from exc
+        if engine == "free":
+            try:
+                rec = await asyncio.to_thread(video_engine.render_clip, project_dir, ph, out, durs[i], i, log,
+                                              color_grade)
+            except FFmpegNotFoundError as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(status_code=500, detail=f"{i + 1}번째 컷 렌더링 실패: {exc}") from exc
+            rec["engine"] = "free"
+            rec.setdefault("provider", "free")
+        else:
+            if engine not in adapters:
+                try:
+                    adapter = video_adapters.get_adapter(engine, settings)
+                    adapter.check()
+                except video_adapters.VideoProviderError as exc:
+                    raise HTTPException(status_code=400, detail=f"{i + 1}번째 컷({engine}): {exc}") from exc
+                adapters[engine] = adapter
+            # 동영상 클립을 유료 엔진에 넣을 때는 대표 썸네일(첫 프레임)을 입력 이미지로 쓴다
+            src = project_dir / (ph.get("thumb") if ph.get("kind") == "video" and ph.get("thumb") else ph["file"])
+            prompt = video_engine.build_prompt_for_photo(ph, project.get("analysis") or {})
+            try:
+                res = await adapters[engine].generate(src, prompt, float(durs[i]), out)
+            except video_adapters.VideoProviderError as exc:
+                raise HTTPException(status_code=502, detail=f"{i + 1}번째 컷({engine}) 생성 실패: {exc}") from exc
+            rec = {
+                "photo_id": ph["id"],
+                "file": str(out.relative_to(project_dir)).replace("\\", "/"),
+                "duration": round(float(res.get("duration") or durs[i]), 3),
+                "camera": ph.get("camera"),
+                "effect": ph.get("effect"),
+                "people": bool(ph.get("people")),
+                "provider": engine,
+                "engine": engine,
+            }
         rec["order"] = i + 1
         clips.append(rec)
+    uniq = sorted(set(engines_used))
+    provider = uniq[0] if len(uniq) == 1 else "mixed"
     total = sum(float(c["duration"]) for c in clips) - max(len(clips) - 1, 0) * config.CROSSFADE
     return {
-        "provider": "free",
+        "provider": provider,
         "clips": clips,
         "duration": round(max(total, 0), 3),
         "generated_at": store.now_iso(),
@@ -483,58 +580,20 @@ def _generate_free_clips(project: dict[str, Any], project_dir: Path) -> dict[str
     }
 
 
-async def _generate_paid_clips(project: dict[str, Any], project_dir: Path, provider: str,
-                               settings: dict[str, Any]) -> dict[str, Any]:
-    try:
-        adapter = video_adapters.get_adapter(provider, settings)
-        adapter.check()
-    except video_adapters.VideoProviderError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    photos = composer.selected_photos(project)
-    if not photos:
-        raise HTTPException(status_code=400, detail="선택된 사진이 없습니다.")
-    clips: list[dict[str, Any]] = []
-    for i, ph in enumerate(photos):
-        out = project_dir / "clips" / f"clip_{i + 1:02d}.mp4"
-        src = project_dir / ph["file"]
-        prompt = video_engine.build_prompt_for_photo(ph, project.get("analysis") or {})
-        try:
-            res = await adapter.generate(src, prompt, float(ph.get("duration", 3.0)), out)
-        except video_adapters.VideoProviderError as exc:
-            raise HTTPException(status_code=502, detail=f"{i + 1}번째 컷({provider}) 생성 실패: {exc}") from exc
-        clips.append({
-            "photo_id": ph["id"],
-            "file": str(out.relative_to(project_dir)).replace("\\", "/"),
-            "duration": round(float(res.get("duration") or 5.0), 3),
-            "camera": ph.get("camera"),
-            "effect": ph.get("effect"),
-            "people": bool(ph.get("people")),
-            "provider": provider,
-            "order": i + 1,
-        })
-    total = sum(float(c["duration"]) for c in clips) - max(len(clips) - 1, 0) * config.CROSSFADE
-    return {"provider": provider, "clips": clips, "duration": round(max(total, 0), 3),
-            "generated_at": store.now_iso(), "log": []}
-
-
 @app.post("/api/projects/{pid}/video/generate")
 async def api_generate_video(pid: str, payload: VideoGenerateRequest | None = Body(default=None)):
     p = _load(pid)
     project_dir = store.project_dir(pid)
     settings = config.load_settings()
     provider = ((payload.provider if payload else None) or (p.get("video") or {}).get("provider") or "free").strip()
-    if provider == "free":
-        try:
-            res = await asyncio.to_thread(_generate_free_clips, p, project_dir)
-        except FFmpegNotFoundError as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
-    elif provider in ("veo", "kling", "runway"):
-        res = await _generate_paid_clips(p, project_dir, provider, settings)
-    else:
+    if provider not in ("free", "veo", "kling", "runway", "mixed"):
         raise HTTPException(status_code=400, detail="알 수 없는 영상 제공자입니다.")
-    if provider != "free":
-        # 유료 클립은 길이가 달라질 수 있어 사진별 duration 은 저장하지 않음
-        pass
+    if provider == "mixed":
+        provider = "free"
+    try:
+        res = await _generate_clips(p, project_dir, provider, settings)
+    except FFmpegNotFoundError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     old_video = p.get("video") or {}
     new_video = dict(res)
     new_video.setdefault("pacing", old_video.get("pacing", config.DEFAULT_PACING))
@@ -671,7 +730,8 @@ async def api_generate_script(pid: str, payload: ScriptGenerateRequest | None = 
         raise HTTPException(status_code=400, detail="알 수 없는 훅 스타일입니다.")
     try:
         out = await script_engine.generate_script(provider, p.get("analysis") or {}, p.get("photos") or [],
-                                                  settings, hook_style=hook_style)
+                                                  settings, hook_style=hook_style,
+                                                  project_dir=store.project_dir(pid))
     except script_engine.ScriptError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     p["script"] = {
@@ -696,13 +756,15 @@ async def api_generate_script(pid: str, payload: ScriptGenerateRequest | None = 
 async def api_update_script(pid: str, payload: ScriptUpdateRequest):
     p = _load(pid)
     if payload.lines is not None:
+        valid_ids = {ph.get("id") for ph in (p.get("photos") or [])}
         lines = []
         for ln in payload.lines[:40]:
             text = re.sub(r"\s+", " ", str(ln.get("text") or "")).strip()[:200]
             if not text:
                 continue
             t = ln.get("type") if ln.get("type") in ("hook", "body", "cta") else "body"
-            lines.append({"type": t, "text": text})
+            photo_id = str(ln.get("photo_id") or "")
+            lines.append({"type": t, "text": text, "photo_id": photo_id if photo_id in valid_ids else None})
         p["script"]["lines"] = lines
     if payload.hashtags is not None:
         tags = []
@@ -779,6 +841,7 @@ async def api_download_subs(pid: str, kind: str):
 class ComposeRequest(BaseModel):
     burn_subtitles: bool = True
     show_ad: bool = True
+    show_hint_tags: bool = True
 
 
 @app.post("/api/projects/{pid}/final/compose")
@@ -788,7 +851,8 @@ async def api_compose(pid: str, payload: ComposeRequest | None = Body(default=No
     opts = payload or ComposeRequest()
     try:
         meta = await asyncio.to_thread(composer.compose_final, p, project_dir,
-                                       burn_subtitles=opts.burn_subtitles, show_ad=opts.show_ad)
+                                       burn_subtitles=opts.burn_subtitles, show_ad=opts.show_ad,
+                                       show_hint_tags=opts.show_hint_tags)
     except composer.ComposeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except FFmpegNotFoundError as exc:
