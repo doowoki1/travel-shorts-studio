@@ -17,11 +17,17 @@ set "GET_PIP_URL=https://bootstrap.pypa.io/get-pip.py"
 
 rem ---------- v1.3.0 포트 자동 선택 (8000 → 8001 → 8002 …) ----------
 rem   이미 8000 포트에 구버전 서버가 떠 있으면 그 서버에 붙어 'Not Found'가 뜨는 문제를 막기 위해
-rem   PowerShell 로 현재 LISTEN 중인 포트를 확인해 비어 있는 첫 포트를 자동으로 고릅니다.
+rem   netstat 으로 LISTEN 중인 포트를 확인해 비어 있는 첫 포트를 자동으로 고릅니다.
 rem   (사용자가 set PORT=9000 처럼 직접 지정한 경우에는 그 값을 그대로 사용합니다)
 if defined PORT goto :port_ready
-for /f "usebackq delims=" %%P in (`powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand JABFAHIAcgBvAHIAQQBjAHQAaQBvAG4AUAByAGUAZgBlAHIAZQBuAGMAZQA9ACcAUwBpAGwAZQBuAHQAbAB5AEMAbwBuAHQAaQBuAHUAZQAnAA0ACgAkAHUAcwBlAGQAPQBAACgAWwBTAHkAcwB0AGUAbQAuAE4AZQB0AC4ATgBlAHQAdwBvAHIAawBJAG4AZgBvAHIAbQBhAHQAaQBvAG4ALgBJAFAARwBsAG8AYgBhAGwAUAByAG8AcABlAHIAdABpAGUAcwBdADoAOgBHAGUAdABJAFAARwBsAG8AYgBhAGwAUAByAG8AcABlAHIAdABpAGUAcwAoACkALgBHAGUAdABBAGMAdABpAHYAZQBUAGMAcABMAGkAcwB0AGUAbgBlAHIAcwAoACkAIAB8ACAARgBvAHIARQBhAGMAaAAtAE8AYgBqAGUAYwB0ACAAewAgACQAXwAuAFAAbwByAHQAIAB9ACkADQAKACQAcABpAGMAawA9ADAADQAKAGYAbwByACgAJABwAD0AOAAwADAAMAA7ACAAJABwACAALQBsAGUAIAA4ADEAMAAwADsAIAAkAHAAKwArACkAewAgAGkAZgAoACQAdQBzAGUAZAAgAC0AbgBvAHQAYwBvAG4AdABhAGkAbgBzACAAJABwACkAewAgACQAcABpAGMAawA9ACQAcAA7ACAAYgByAGUAYQBrACAAfQAgAH0ADQAKAGkAZgAoACQAcABpAGMAawAgAC0AZQBxACAAMAApAHsAIAAkAHAAaQBjAGsAPQA4ADAAMAAwACAAfQANAAoAVwByAGkAdABlAC0ATwB1AHQAcAB1AHQAIAAkAHAAaQBjAGsADQAKAA==`) do set "PORT=%%P"
-if not defined PORT set "PORT=8000"
+set "PICK_PORT="
+for %%P in (8000 8001 8002 8003 8004 8005 8006 8007 8008 8009) do (
+  if "!PICK_PORT!"=="" (
+    netstat -ano -p TCP 2>nul | findstr /R ":%%P .*LISTENING" >nul 2>nul
+    if errorlevel 1 set "PICK_PORT=%%P"
+  )
+)
+if defined PICK_PORT (set "PORT=!PICK_PORT!") else (set "PORT=8000")
 :port_ready
 echo [포트] http://127.0.0.1:%PORT% 를 사용합니다. (8000이 사용 중이면 8001·8002… 로 자동 우회)
 
@@ -127,7 +133,7 @@ echo [3/3] 서버를 시작합니다 - 브라우저에서 http://127.0.0.1:%PORT
 echo       ^(이 창을 닫으면 서버가 함께 종료됩니다.^)
 
 rem 서버가 뜨기를 2초 기다린 뒤 기본 브라우저로 http://127.0.0.1:%PORT% 를 엽니다
-start "" /b powershell -NoProfile -WindowStyle Hidden -Command "Start-Sleep -Seconds 2; Start-Process 'http://127.0.0.1:%PORT%'"
+start "" /b cmd /c "timeout /t 2 /nobreak >nul & start "" http://127.0.0.1:%PORT%"
 
 "%PY_EXE%" -m uvicorn app.main:app --host 127.0.0.1 --port %PORT%
 if errorlevel 1 goto :server_error
