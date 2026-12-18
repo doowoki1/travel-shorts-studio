@@ -1,0 +1,1586 @@
+/* AI 여행 쇼츠 스튜디오 — 프론트엔드 SPA (바닐라 JS) */
+(() => {
+  'use strict';
+
+  const STAGES = [
+    { id: 'analysis', n: 1, icon: '🔍', label: '분석실', desc: '숙소 정보 모으기' },
+    { id: 'photos', n: 2, icon: '🖼️', label: '사진방', desc: '사진 고르고 옵션 정하기' },
+    { id: 'video', n: 3, icon: '🎞️', label: '영상실', desc: '세로형 클립 만들기' },
+    { id: 'script', n: 4, icon: '🎙️', label: '대본실', desc: '대본 · 음성 · 자막' },
+    { id: 'final', n: 5, icon: '🎬', label: '완성본실', desc: '최종 합성 · 다운로드' },
+  ];
+  const CAMERAS = { zoom_in: '줌인', zoom_out: '줌아웃', pan_lr: '좌우패닝', drone_up: '드론상승' };
+  const EFFECTS = { none: '기본', mist: '온천 김/안개', sparkle: '반짝임' };
+  const TAGS = ['물', '객실', '시그니처', '기타'];
+  const TYPE_LABELS = { hook: '① 훅', body: '② 본문', cta: '③ CTA' };
+  const STAGE_LABELS = Object.fromEntries(STAGES.map((s) => [s.id, s.label]));
+
+  const state = {
+    health: null,
+    settings: null,
+    project: null,
+    projects: [],
+    stage: 'analysis',
+    modal: null, // 'archive' | 'settings'
+    settingsDraft: null,
+    videoProvider: 'free',
+    scriptProvider: 'free',
+    finalOpts: { burn: true, ad: true },
+    dragId: null,
+    photoSaveTimer: null,
+    scriptSaveTimer: null,
+    initialized: false,
+  };
+
+  // ---------------------------------------------------------------- utils
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function fmtClock(sec) {
+    sec = Math.max(0, Number(sec) || 0);
+    const m = Math.floor(sec / 60);
+    const s = sec - m * 60;
+    return `${m}:${s.toFixed(1).padStart(4, '0')}`;
+  }
+  function fmtDate(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  }
+
+  async function api(path, { method = 'GET', json, form } = {}) {
+    const opts = { method, headers: {} };
+    if (json !== undefined) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(json);
+    }
+    if (form) opts.body = form;
+    const res = await fetch(path, opts);
+    let data = null;
+    try { data = await res.json(); } catch (_) { /* ignore */ }
+    if (!res.ok) {
+      let msg = (data && (data.detail || data.message)) || `요청 실패 (${res.status})`;
+      if (typeof msg !== 'string') msg = JSON.stringify(msg);
+      const err = new Error(msg);
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+
+  // ---------------------------------------------------------------- busy / toast
+  let busyCount = 0;
+  function showBusy(text) {
+    busyCount += 1;
+    $('#overlay-text').textContent = text || '작업 중…';
+    $('#overlay').classList.remove('hidden');
+  }
+  function hideBusy() {
+    busyCount = Math.max(0, busyCount - 1);
+    if (busyCount === 0) $('#overlay').classList.add('hidden');
+  }
+  async function withBusy(text, fn) {
+    showBusy(text);
+    try { return await fn(); } finally { hideBusy(); }
+  }
+  function toast(msg, type = 'info', ms = 4200) {
+    const el = document.createElement('div');
+    el.className = `toast ${type}`;
+    el.textContent = msg;
+    $('#toasts').appendChild(el);
+    setTimeout(() => {
+      el.style.transition = 'opacity .3s';
+      el.style.opacity = '0';
+      setTimeout(() => el.remove(), 330);
+    }, ms);
+  }
+
+  // ---------------------------------------------------------------- state helpers
+  function setProject(project, stage) {
+    state.project = project;
+    if (project) {
+      localStorage.setItem('tss_project', project.id);
+      const st = stage || project.stage || 'analysis';
+      state.stage = STAGES.some((s) => s.id === st) ? st : 'analysis';
+      state.videoProvider = (project.video && project.video.provider) || 'free';
+      state.scriptProvider = (project.script && project.script.provider) || 'free';
+    } else {
+      localStorage.removeItem('tss_project');
+      state.stage = 'analysis';
+    }
+  }
+  function updateProject(project) {
+    if (!project) return;
+    state.project = project;
+    localStorage.setItem('tss_project', project.id);
+  }
+
+  function selectedPhotos() {
+    const p = state.project;
+    if (!p) return [];
+    return (p.photos || []).filter((x) => x.selected && !x.excluded)
+      .sort((a, b) => (a.order || 0) - (b.order || 0));
+  }
+
+  function stageAvailable(id) {
+    const p = state.project;
+    if (id === 'analysis') return true;
+    if (!p) return false;
+    if (id === 'photos') return (p.photos || []).length > 0;
+    if (id === 'video') return (p.video && p.video.clips && p.video.clips.length > 0) || p.stage === 'video' || p.stage === 'script' || p.stage === 'final';
+    if (id === 'script') return (p.script && p.script.lines && p.script.lines.length > 0) || p.stage === 'script' || p.stage === 'final';
+    if (id === 'final') return Boolean(p.tts && p.tts.audio_file) || Boolean(p.final);
+    return false;
+  }
+  function stageDone(id) {
+    const p = state.project;
+    if (!p) return false;
+    if (id === 'analysis') return (p.photos || []).length > 0;
+    if (id === 'photos') return Boolean(p.video && p.video.clips && p.video.clips.length);
+    if (id === 'video') return Boolean(p.video && p.video.clips && p.video.clips.length) && Boolean(p.script && p.script.lines && p.script.lines.length);
+    if (id === 'script') return Boolean(p.tts && p.tts.audio_file && !p.tts.stale);
+    if (id === 'final') return Boolean(p.final && p.final.url);
+    return false;
+  }
+
+  async function refreshProjects() {
+    try {
+      const r = await api('/api/projects');
+      state.projects = r.projects || [];
+    } catch (e) { /* ignore */ }
+    const cnt = $('#archive-count');
+    if (cnt) cnt.textContent = String(state.projects.length);
+  }
+
+  // ---------------------------------------------------------------- render
+  function render(opts = {}) {
+    const y = window.scrollY;
+    renderHeader();
+    renderStepper();
+    renderMain();
+    renderModal();
+    if (opts.keepScroll !== false) window.scrollTo(0, y);
+    requestAnimationFrame(() => $$('.line-text').forEach(autoGrow));
+  }
+
+  function renderHeader() {
+    const chip = $('#health-chip');
+    if (state.health) {
+      if (state.health.ffmpeg && state.health.ffmpeg.found) {
+        chip.className = 'chip ok';
+        chip.textContent = `ffmpeg 준비됨 · ${state.health.ffmpeg.source}`;
+        chip.title = state.health.ffmpeg.path;
+      } else {
+        chip.className = 'chip bad';
+        chip.textContent = 'ffmpeg 없음';
+        chip.title = 'requirements.txt 설치(imageio-ffmpeg) 또는 시스템 ffmpeg가 필요합니다';
+      }
+    }
+    const dot = $('#settings-dot');
+    const anyKey = state.settings && Object.values(state.settings.keys || {}).some((k) => k.configured);
+    dot.classList.toggle('on', Boolean(anyKey));
+    const cnt = $('#archive-count');
+    if (cnt) cnt.textContent = String(state.projects.length);
+  }
+
+  function renderStepper() {
+    const el = $('#stepper');
+    if (!el) return;
+    el.innerHTML = STAGES.map((s, i) => {
+      const active = state.stage === s.id;
+      const done = stageDone(s.id);
+      const locked = !stageAvailable(s.id);
+      return `<li>
+        <button class="step ${active ? 'active' : ''} ${done ? 'done' : ''} ${locked ? 'locked' : ''}"
+          data-action="go-step" data-stage="${s.id}" ${locked ? 'aria-disabled="true"' : ''} title="${esc(s.label)} · ${esc(s.desc)}">
+          <span class="step-num">${done && !active ? '✓' : s.n}</span>
+          <span class="step-text">
+            <span class="step-label" style="display:block">${s.label}</span>
+            <span class="step-desc" style="display:block">${s.desc}</span>
+          </span>
+        </button>
+      </li>`;
+    }).join('');
+  }
+
+  function renderMain() {
+    const main = $('#main');
+    const bar = state.project ? projectBar() : '';
+    let body = '';
+    if (state.stage === 'analysis') body = viewAnalysis();
+    else if (state.stage === 'photos') body = viewPhotos();
+    else if (state.stage === 'video') body = viewVideo();
+    else if (state.stage === 'script') body = viewScript();
+    else if (state.stage === 'final') body = viewFinal();
+    main.innerHTML = bar + body;
+  }
+
+  function projectBar() {
+    const p = state.project;
+    if (!p) return '';
+    return `<div class="project-bar">
+      <span class="pb-label">프로젝트</span>
+      <input id="project-title" type="text" value="${esc(p.title || '')}" maxlength="80" title="프로젝트 이름 (클릭해서 수정)">
+      <span class="pb-meta">${esc(STAGE_LABELS[p.stage] || p.stage)} · ${fmtDate(p.updated_at)}</span>
+    </div>`;
+  }
+
+  // ================================================================ STEP 1: 분석실
+  function viewAnalysis() {
+    const p = state.project;
+    const a = (p && p.analysis) || {};
+    const photos = (p && p.photos) || [];
+    const memo = a.memo || '';
+    return `
+    <div class="stage-head">
+      <div>
+        <div class="stage-kicker">STEP 1 · 분석실</div>
+        <h1>🔍 숙소 정보를 모으는 곳</h1>
+        <p>숙소 URL을 붙여넣으면 제목·소개·사진을 자동으로 가져옵니다. 봇 차단 사이트는 사진 업로드 + 숙소 특징 메모로 바로 이어가세요.</p>
+      </div>
+    </div>
+
+    <div class="sample-banner">
+      <div class="sample-copy">
+        <div class="sample-kicker">ONE-CLICK DEMO</div>
+        <div class="sample-title">✨ 샘플 여수 오션뷰 풀빌라로 바로 테스트</div>
+        <p class="sample-desc">사진 8장이 추천 공식(물 3 → 객실 2 → 시그니처 2)에 맞춰 준비되어 있어요. 클릭 한 번으로 분석 → 사진 → 영상 → 대본 → 완성본 흐름을 체험해 보세요.</p>
+      </div>
+      <button class="btn coral big" data-action="sample">샘플 여수 오션뷰 풀빌라로 바로 테스트 →</button>
+    </div>
+
+    ${a.blocked ? `<div class="banner error"><span>🚫</span><div><b>URL 자동 수집이 막혔어요.</b><br>${esc(a.message || '')}</div></div>` : ''}
+    ${(!a.blocked && a.message && photos.length) ? `<div class="banner success"><span>✅</span><div>${esc(a.message)}</div></div>` : ''}
+
+    <div class="grid2">
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">1 · 숙소 URL로 분석</h2>
+            <p class="card-sub">httpx + BeautifulSoup 으로 메타정보·이미지를 추출합니다</p>
+          </div>
+        </div>
+        <label class="field-label" for="url-input">숙소 페이지 주소</label>
+        <div class="field-row">
+          <input id="url-input" class="input" type="url" placeholder="https://... 숙소 소개 페이지" value="${esc(a.url || '')}">
+          <button class="btn primary" data-action="analyze-url">분석하기</button>
+        </div>
+        <p class="hint">💡 쿠팡 트래블 · 부킹닷컴 · 아고다 등은 자동 접속을 차단합니다. 막히면 오른쪽 <b>사진 업로드</b>와 <b>숙소 특징 메모</b>로 이어가면 됩니다.</p>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">2 · 사진 직접 올리기 + 숙소 특징 메모</h2>
+            <p class="card-sub">드래그앤드롭 다중 업로드 — 여러 장을 한 번에</p>
+          </div>
+        </div>
+        <div class="dropzone" id="dropzone" data-action="pick-files">
+          <div class="dz-icon">📸</div>
+          <div class="dz-title">사진을 여기에 드래그앤드롭</div>
+          <div class="dz-sub">또는 클릭해서 파일 선택 (JPG · PNG · WEBP, 여러 장 가능)</div>
+          <input type="file" id="file-input" accept="image/*" multiple hidden>
+        </div>
+        <div style="margin-top:12px">
+          <label class="field-label" for="memo-input">숙소 특징 메모 <span style="color:var(--muted);font-weight:600">(대본·소구점에 반영)</span></label>
+          <textarea id="memo-input" class="input" rows="3" placeholder="예) 인피니티 수영장, 야외 자쿠지, 조식 포함, 독채, 서울에서 KTX 3시간, 주말 35만원대">${esc(memo)}</textarea>
+          <div class="btn-row" style="margin-top:8px">
+            <button class="btn" data-action="save-memo">💾 메모 저장</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    ${p ? `
+    <section class="card" style="margin-top:16px">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">📋 분석 결과 <span class="count-pill">사진 ${photos.length}장</span></h2>
+          <p class="card-sub">이 정보가 4단계 대본의 재료가 됩니다</p>
+        </div>
+        ${photos.length ? `<button class="btn primary big" data-action="go-step" data-stage="photos">사진방으로 →</button>` : `<span class="hint">사진을 분석하거나 업로드해 주세요</span>`}
+      </div>
+      <div class="meta-list">
+        <div class="meta-row"><span class="k">사이트</span><span class="v">${esc(a.site_name || (a.source === 'sample' ? '샘플 팩' : a.source === 'upload' ? '직접 업로드' : '-'))}</span></div>
+        <div class="meta-row"><span class="k">숙소명</span><span class="v">${esc(a.title || '-')}</span></div>
+        <div class="meta-row"><span class="k">소개</span><span class="v">${esc(a.description || '-')}</span></div>
+        <div class="meta-row"><span class="k">특징 메모</span><span class="v">${esc(a.memo || '-')}</span></div>
+        <div class="meta-row"><span class="k">지역 추정</span><span class="v">${a.region ? `<span class="tag tag-물">${esc(a.region)}</span>` : `<span style="color:var(--muted)">미상 — 메모에 지역명을 적으면 CTA에 반영돼요</span>`}</span></div>
+      </div>
+      ${photos.length ? `<div style="margin-top:16px"><div class="field-label">수집·업로드된 사진 ${photos.length}장</div>
+        <div class="thumbs-row">${photos.slice(0, 12).map((ph) => `<div class="thumb"><img src="${ph.url}" alt="" loading="lazy"><span class="tag tag-${esc(ph.tag)}">${esc(ph.tag)}</span></div>`).join('')}</div>
+      </div>` : ''}
+    </section>` : ''}
+    `;
+  }
+
+  // ================================================================ STEP 2: 사진방
+  function viewPhotos() {
+    const p = state.project;
+    const photos = p.photos || [];
+    const sel = selectedPhotos();
+    const counts = { 물: 0, 객실: 0, 시그니처: 0 };
+    sel.forEach((x) => { if (counts[x.tag] !== undefined) counts[x.tag] += 1; });
+    const total = sel.length;
+    const good = total >= 7 && total <= 9;
+    const need = total > 9 ? `최대 9컷! ${total - 9}컷을 풀어 주세요` : total < 7 ? `추천은 7~9컷이에요 (${7 - total}컷 더 골라보세요)` : '추천 공식에 딱 맞아요';
+    const memo = (p.analysis && p.analysis.memo) || '';
+    return `
+    <div class="stage-head">
+      <div>
+        <div class="stage-kicker">STEP 2 · 사진방</div>
+        <h1>🖼️ 사진을 고르고 컷을 다듬는 곳</h1>
+        <p>드래그하거나 순서 번호로 정렬하고, 체크박스로 7~9장을 고르세요. 컷마다 카메라 무빙·분위기 효과·사람 합성을 정할 수 있어요.</p>
+      </div>
+    </div>
+
+    <div class="photos-toolbar">
+      <div>
+        <div class="formula-chips">
+          <span class="fchip 물">💧 물·수영장 <span class="cnt ${counts.물 === 3 ? 'ok' : ''}">${counts.물} / 3</span></span>
+          <span class="farrow">→</span>
+          <span class="fchip 객실">🛏 객실 <span class="cnt ${counts.객실 === 2 ? 'ok' : ''}">${counts.객실} / 2</span></span>
+          <span class="farrow">→</span>
+          <span class="fchip 시그니처">✨ 시그니처 <span class="cnt ${counts.시그니처 === 2 ? 'ok' : ''}">${counts.시그니처} / 2</span></span>
+          <span class="farrow">·</span>
+          <span class="fchip">총 7~9컷 추천</span>
+        </div>
+        <div class="selection-summary ${good ? 'good' : 'bad'}" style="margin-top:6px">선택 ${total} / 9컷 · ${need}</div>
+      </div>
+      <div class="btn-row">
+        <button class="btn" data-action="go-step" data-stage="analysis">← 분석실</button>
+        <button class="btn primary big" data-action="confirm-photos" ${total ? '' : 'disabled'}>확정하고 영상·대본 만들기 →</button>
+      </div>
+    </div>
+
+    ${photos.length ? `<div class="photo-grid">${photos.map((ph, i) => photoCard(ph, i, photos.length)).join('')}</div>` : `
+      <div class="card"><div class="empty-state"><div class="es-ico">📸</div><div class="es-title">사진이 없습니다</div>분석실에서 URL 분석 또는 사진 업로드를 해 주세요.</div></div>`}
+
+    <div class="card" style="margin-top:16px">
+      <label class="field-label" for="memo-input-photos">숙소 특징 메모 <span style="color:var(--muted);font-weight:600">(대본 재료 — 수정하면 대본 다시 생성에 반영)</span></label>
+      <textarea id="memo-input-photos" class="input" rows="2" placeholder="예) 인피니티 수영장, 야외 자쿠지, 조식 포함...">${esc(memo)}</textarea>
+    </div>
+    <div class="btn-row" style="margin-top:16px; justify-content:flex-end">
+      <button class="btn primary big" data-action="confirm-photos" ${total ? '' : 'disabled'}>확정하고 영상·대본 만들기 →</button>
+    </div>
+    `;
+  }
+
+  function photoCard(ph, idx, total) {
+    const sel = ph.selected && !ph.excluded;
+    const dur = Number(ph.duration) || 3.0;
+    return `<article class="photo-card ${sel ? 'selected' : ''} ${ph.excluded ? 'excluded' : ''}" data-id="${ph.id}" draggable="true">
+      <div class="pc-media">
+        <img src="${ph.url}" alt="${esc(ph.name)}" loading="lazy">
+        <div class="pc-top">
+          <label class="pc-check" title="이 컷 선택"><input type="checkbox" data-action="toggle-select" ${sel ? 'checked' : ''} ${ph.excluded ? 'disabled' : ''}></label>
+          <span class="order-badge">#${idx + 1}</span>
+          <input class="order-input" type="number" min="1" max="${total}" value="${idx + 1}" data-action="order-input" title="순서 번호로 정렬">
+        </div>
+        <span class="tag tag-${esc(ph.tag)}">${esc(ph.tag)}</span>
+        ${ph.excluded ? '<div class="pc-excluded">제외됨</div>' : ''}
+        <span class="drag-hint">⠿ 드래그</span>
+      </div>
+      <div class="pc-body">
+        <div class="pc-row">
+          <label>분류<select class="input" data-field="tag">${TAGS.map((t) => `<option ${ph.tag === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+          <label>컷 길이<select class="input" data-field="duration">${[2.5, 3.0, 3.5].map((d) => `<option value="${d}" ${Math.abs(dur - d) < 0.01 ? 'selected' : ''}>${d.toFixed(1)}초</option>`).join('')}</select></label>
+        </div>
+        <div class="pc-row">
+          <label>카메라 무빙<select class="input" data-field="camera">${Object.entries(CAMERAS).map(([k, v]) => `<option value="${k}" ${ph.camera === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+          <label>분위기 효과<select class="input" data-field="effect">${Object.entries(EFFECTS).map(([k, v]) => `<option value="${k}" ${ph.effect === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+        </div>
+        <div class="pc-toggles">
+          <button class="toggle-btn people ${ph.people ? 'on' : ''}" data-action="toggle-people" title="사람 넣기 토글">👥 사람 넣기 ${ph.people ? 'ON' : 'OFF'}</button>
+          <button class="toggle-btn exclude ${ph.excluded ? 'on' : ''}" data-action="toggle-exclude">${ph.excluded ? '↩ 복구' : '✂ 이 컷 제외'}</button>
+        </div>
+        ${ph.people ? '<p class="hint tiny">무료 데모: 자연스러운 커플 실루엣 오버레이로 합성돼요. 유료 이미지 편집 API를 연결하면 자연스러운 인물 합성으로 바뀝니다.</p>' : ''}
+      </div>
+    </article>`;
+  }
+
+  // ================================================================ STEP 3: 영상실
+  function viewVideo() {
+    const p = state.project;
+    const v = p.video || {};
+    const clips = v.clips || [];
+    const providers = (state.settings && state.settings.providers && state.settings.providers.video) || {};
+    const selected = state.videoProvider || v.provider || 'free';
+    const engineLabel = (providers[v.provider] && providers[v.provider].label) || v.provider || 'free';
+    return `
+    <div class="stage-head">
+      <div>
+        <div class="stage-kicker">STEP 3 · 영상실</div>
+        <h1>🎞️ 사진을 세로형 영상 클립으로</h1>
+        <p>각 사진을 2.5~3.5초 · 9:16(1080×1920) 세로형 Ken Burns 무빙 클립으로 만듭니다. 크로스페이드와 효과 필터가 들어가요.</p>
+      </div>
+    </div>
+
+    <section class="card">
+      <div class="card-head">
+        <div class="provider-row">
+          <span class="field-label" style="margin:0">영상 엔진</span>
+          <div class="pills">
+            ${Object.entries(providers).map(([id, info]) => {
+              const reqNames = (info.requires || []).map((k) => (state.settings.keys[k] && state.settings.keys[k].label) || k).join(', ');
+              return `<button class="pill ${selected === id ? 'active' : ''} ${info.available ? '' : 'locked'}"
+                data-action="pick-video-provider" data-provider="${id}"
+                title="${info.available ? info.label : 'API 키 필요: ' + reqNames}">${esc(info.label)}${info.available ? '' : ' 🔒'}</button>`;
+            }).join('')}
+          </div>
+        </div>
+        <button class="btn primary" data-action="generate-video">${clips.length ? '🔄 영상 클립 다시 생성' : '🎞️ 영상 클립 생성'}</button>
+      </div>
+      <p class="hint">무료 엔진은 ffmpeg 기반이라 API 키 없이 바로 동작합니다. Google Veo · Kling · Runway 키를 <b>설정</b>에서 입력하면 AI Image-to-Video로 전환할 수 있어요.</p>
+    </section>
+
+    ${clips.length ? `
+    <section class="card" style="margin-top:16px">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">생성된 클립 ${clips.length}개</h2>
+          <p class="card-sub">총 영상 길이 약 ${Number(v.duration || 0).toFixed(1)}초 (크로스페이드 0.35초 반영) · 엔진: ${esc(engineLabel)}</p>
+        </div>
+        <button class="btn primary big" data-action="go-step" data-stage="script">대본실로 →</button>
+      </div>
+      <div class="clip-grid">
+        ${clips.map((c, i) => {
+          const ph = (p.photos || []).find((x) => x.id === c.photo_id) || {};
+          return `<div class="clip-card">
+            <div class="clip-video-wrap">
+              <video src="${c.url}" muted loop playsinline preload="metadata" controls></video>
+              <span class="clip-num">#${i + 1}</span>
+            </div>
+            <div class="clip-meta">
+              <span class="mini-tag">${esc(CAMERAS[c.camera] || c.camera || '')}</span>
+              <span class="mini-tag eff">${esc(EFFECTS[c.effect] || c.effect || '')}</span>
+              ${c.people ? '<span class="mini-tag people">👥 사람</span>' : ''}
+              <span class="mini-tag">${Number(c.duration || 0).toFixed(1)}초</span>
+              <span class="mini-tag">${esc(ph.tag || '')}</span>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>
+    </section>` : `
+    <section class="card" style="margin-top:16px">
+      <div class="empty-state"><div class="es-ico">🎞️</div><div class="es-title">아직 클립이 없습니다</div>위의 [영상 클립 생성]을 눌러 보세요.</div>
+    </section>`}
+
+    <div class="btn-row" style="margin-top:16px">
+      <button class="btn" data-action="go-step" data-stage="photos">← 사진방</button>
+    </div>
+    `;
+  }
+
+  // ================================================================ STEP 4: 대본실
+  function viewScript() {
+    const p = state.project;
+    const s = p.script || {};
+    const t = p.tts || {};
+    const lines = s.lines || [];
+    const providers = (state.settings && state.settings.providers && state.settings.providers.llm) || {};
+    const selected = state.scriptProvider || s.provider || 'free';
+    const voices = (state.settings && state.settings.voices) || [];
+    const cues = t.cues || [];
+    const rate = Number(t.rate) || 1.2;
+    const maxChars = Number(t.max_chars) || 15;
+    return `
+    <div class="stage-head">
+      <div>
+        <div class="stage-kicker">STEP 4 · 대본실</div>
+        <h1>🎙️ 대본 · 한국어 TTS · 한 줄 자막</h1>
+        <p>백코치 3단계 공식(① 호기심 훅 → ② 물·객실·특징 소구점 → ③ 저장·댓글 CTA)으로 대본을 만들고, 자유롭게 고친 뒤 음성과 자막을 입힙니다.</p>
+      </div>
+    </div>
+
+    <div class="script-layout">
+      <section class="card">
+        <div class="card-head">
+          <div class="provider-row">
+            <span class="field-label" style="margin:0">대본 엔진</span>
+            <div class="pills">
+              ${Object.entries(providers).map(([id, info]) => {
+                const reqNames = (info.requires || []).map((k) => (state.settings.keys[k] && state.settings.keys[k].label) || k).join(', ');
+                return `<button class="pill ${selected === id ? 'active' : ''} ${info.available ? '' : 'locked'}"
+                  data-action="pick-script-provider" data-provider="${id}"
+                  title="${info.available ? info.label : 'API 키 필요: ' + reqNames}">${esc(info.label)}${info.available ? '' : ' 🔒'}</button>`;
+              }).join('')}
+            </div>
+          </div>
+          <div class="btn-row">
+            <button class="btn" data-action="regenerate-script">✨ 대본 다시 생성</button>
+          </div>
+        </div>
+        <div class="banner info" style="margin-bottom:12px">
+          <span>🧭</span>
+          <div><b>백코치 3단계 공식</b> · ① 지역·숙소명을 숨긴 호기심 훅 → ② 물·객실·시그니처 소구점 → ③ 저장·댓글 유도 CTA. 문장은 자유롭게 고칠 수 있어요.</div>
+        </div>
+
+        <div class="lines-editor" id="lines-editor">
+          ${lines.length ? lines.map((ln, i) => `
+            <div class="line-row type-${esc(ln.type || 'body')}" data-idx="${i}">
+              <select class="input line-type" data-action="line-type" title="문장 역할">
+                ${Object.entries(TYPE_LABELS).map(([k, v]) => `<option value="${k}" ${(ln.type || 'body') === k ? 'selected' : ''}>${v}</option>`).join('')}
+              </select>
+              <textarea class="line-text" rows="1" data-action="line-text" placeholder="대본 문장을 입력하세요">${esc(ln.text || '')}</textarea>
+              <div class="line-actions">
+                <button class="icon-btn" data-action="line-up" title="위로">↑</button>
+                <button class="icon-btn" data-action="line-down" title="아래로">↓</button>
+                <button class="icon-btn del" data-action="line-del" title="삭제">✕</button>
+              </div>
+            </div>`).join('') : `<div class="empty-state" style="padding:24px"><div class="es-ico">✍️</div><div class="es-title">대본이 아직 없습니다</div>[대본 다시 생성]을 눌러 백코치 공식으로 만들어 보세요.</div>`}
+        </div>
+        <div class="btn-row" style="margin-top:10px">
+          <button class="btn sm" data-action="add-line">＋ 문장 추가</button>
+          <button class="btn sm" data-action="copy-script">📋 대본 복사</button>
+          <span class="hint" style="margin:0">수정 내용은 자동 저장됩니다</span>
+        </div>
+        <div class="hashtag-row">
+          <label class="field-label" style="margin:0;white-space:nowrap" for="hashtags-input">#️⃣ 해시태그</label>
+          <input id="hashtags-input" class="input" type="text" value="${esc((s.hashtags || []).join(' '))}" placeholder="#여수여행 #숙소추천 ...">
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">🎙️ 한국어 TTS · 한 줄 자막</h2>
+            <p class="card-sub">Edge-TTS 무료 기본 탑재 (Typecast · ElevenLabs 키는 설정 슬롯)</p>
+          </div>
+        </div>
+        <div class="tts-controls">
+          <div>
+            <label class="field-label" for="tts-voice">목소리</label>
+            <select id="tts-voice" class="input">
+              ${voices.map((v) => `<option value="${v.id}" ${t.voice === v.id ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="tts-rate">재생 속도 <span style="color:var(--muted);font-weight:600">(기본 1.2x)</span></label>
+            <div class="range-row">
+              <input id="tts-rate" type="range" min="0.8" max="1.6" step="0.05" value="${rate}">
+              <span id="tts-rate-val" class="range-val">${rate.toFixed(2)}x</span>
+            </div>
+          </div>
+          <label class="check-row">
+            <input id="tts-silence" type="checkbox" ${t.remove_silence !== false ? 'checked' : ''}>
+            <span>문장 사이 묵음·쉼 구간 자동 제거 <span class="hint tiny" style="display:block;margin:0">ffmpeg silenceremove — 긴 정적을 걷어내고 짧은 간격(0.12초)으로 붙여요</span></span>
+          </label>
+          <div>
+            <label class="field-label" for="tts-maxchars">한 줄 자막 글자 수 <span style="color:var(--muted);font-weight:600">(14~16자 내외 권장)</span></label>
+            <div class="range-row">
+              <input id="tts-maxchars" type="range" min="10" max="20" step="1" value="${maxChars}">
+              <span id="tts-maxchars-val" class="range-val">${maxChars}자</span>
+            </div>
+          </div>
+          <button class="btn primary big" data-action="generate-audio" style="width:100%">🎙️ 음성·자막 생성</button>
+          ${t.stale ? `<div class="banner warn" style="margin:0"><span>⚠️</span><div>대본이 수정되었습니다. <b>[음성·자막 생성]</b>을 다시 실행하면 음성과 자막에 반영돼요.</div></div>` : ''}
+        </div>
+
+        ${t.audio_url ? `
+        <div class="audio-box" style="margin-top:14px">
+          <div class="card-head" style="margin-bottom:8px">
+            <div><b style="font-size:13.5px">🔊 생성된 음성</b> <span class="hint" style="margin:0">${Number(t.duration || 0).toFixed(1)}초 · ${esc(t.voice || '')} · ${Number(t.rate || 1.2).toFixed(2)}x</span></div>
+            <div class="btn-row">
+              <a class="btn sm" href="${p.urls.srt}" download>SRT</a>
+              <a class="btn sm" href="${p.urls.ass}" download>ASS</a>
+            </div>
+          </div>
+          <audio controls src="${t.audio_preview_url || t.audio_url}"></audio>
+          <div class="field-label" style="margin-top:10px">한 줄 자막 미리보기 <span style="color:var(--muted);font-weight:600">(${cues.length}개 cue · 한 줄 ${maxChars}자 기준)</span></div>
+          <div class="cue-list">
+            ${cues.map((c) => `<div class="cue-item"><span class="cue-time">${fmtClock(c.start)} → ${fmtClock(c.end)}</span><span class="cue-text">${esc(c.text)}</span></div>`).join('')}
+          </div>
+        </div>` : ''}
+      </section>
+    </div>
+
+    <div class="btn-row" style="margin-top:16px">
+      <button class="btn" data-action="go-step" data-stage="video">← 영상실</button>
+      <button class="btn primary big" data-action="go-step" data-stage="final" ${t.audio_file ? '' : 'disabled title="먼저 음성·자막을 생성하세요"'}>완성본실로 →</button>
+    </div>
+    `;
+  }
+
+  function autoGrow(el) {
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight + 2, 220) + 'px';
+  }
+
+  // ================================================================ STEP 5: 완성본실
+  function viewFinal() {
+    const p = state.project;
+    const f = p.final || null;
+    const t = p.tts || {};
+    const s = p.script || {};
+    const clips = (p.video && p.video.clips) || [];
+    const sel = selectedPhotos().length;
+    const lines = s.lines || [];
+    const cues = t.cues || [];
+    const ready = Boolean(t.audio_file);
+    const ttsOk = ready && !t.stale;
+    const chk = (ok, label) => `<li class="${ok ? 'ok' : ''}"><span class="mk">${ok ? '✓' : ''}</span>${label}</li>`;
+    return `
+    <div class="stage-head">
+      <div>
+        <div class="stage-kicker">STEP 5 · 완성본실</div>
+        <h1>🎬 최종 영상 합성</h1>
+        <p>클립 연결 + TTS 음성 합성 + 한 줄 자막 번인 + 우측 상단 <b>광고</b> 표시 → 1080×1920 H.264 MP4</p>
+      </div>
+    </div>
+
+    <div class="final-layout">
+      <div class="phone-frame">
+        <div class="phone-notch"></div>
+        <div class="phone-screen">
+          ${f && f.url
+            ? `<video src="${f.url}" controls playsinline preload="metadata"></video>`
+            : `<div class="phone-empty"><div><div class="big-ico">📱</div><div style="font-weight:800;color:#dbe7f0">완성본 미리보기</div><div style="font-size:12.5px;margin-top:4px">[최종 영상 합성]을 누르면 여기에 9:16 세로 영상이 나타나요.</div></div></div>`}
+        </div>
+      </div>
+
+      <div class="stack">
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">합성 옵션</h2>
+              <p class="card-sub">${sel}컷 · 대본 ${lines.length}줄 · 음성 ${t.duration ? Number(t.duration).toFixed(1) + '초' : '없음'} · 자막 ${cues.length}개 cue</p>
+            </div>
+          </div>
+          <div class="compose-options">
+            <label class="opt-card"><input type="checkbox" id="opt-subs" ${state.finalOpts.burn ? 'checked' : ''}>
+              <div><b>한 줄 자막 번인</b><span>굵은 흰 글씨 + 검은 테두리 + 반투명 박스 (한 줄 14~16자 내외)</span></div></label>
+            <label class="opt-card"><input type="checkbox" id="opt-ad" ${state.finalOpts.ad ? 'checked' : ''}>
+              <div><b>우측 상단 <code>광고</code> 표시</b><span>대가성 표시 자동 삽입 — 반투명 둥근 배지</span></div></label>
+          </div>
+          ${ready ? '' : '<div class="banner warn"><span>⚠️</span><div>대본실에서 <b>[음성·자막 생성]</b>을 먼저 실행해 주세요.</div></div>'}
+          <button class="btn primary big" style="width:100%" data-action="compose-final" ${ready ? '' : 'disabled'}>${f && f.url ? '🔄 다시 합성하기' : '🎬 최종 영상 합성'}</button>
+
+          <ul class="checklist" style="margin-top:14px">
+            ${chk(sel > 0, `사진 확정 (${sel}컷 선택)`)}
+            ${chk(clips.length > 0, `영상 클립 (${clips.length}개)`)}
+            ${chk(lines.length > 0, `대본 (${lines.length}줄)`)}
+            ${chk(ttsOk, `음성 · 자막 (${t.duration ? Number(t.duration).toFixed(1) + '초' : '미생성'}${t.stale ? ' · 대본 수정됨' : ''})`)}
+          </ul>
+        </section>
+
+        ${f && f.url ? `
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">✅ 완성본 준비됨</h2>
+              <p class="card-sub">${fmtDate(f.created_at)} · 합성 ${Number(f.render_seconds || 0)}초 소요</p>
+            </div>
+          </div>
+          <div class="stat-grid">
+            <div class="stat"><div class="k">해상도</div><div class="v">${f.width}×${f.height}</div></div>
+            <div class="stat"><div class="k">길이</div><div class="v">${Number(f.duration || 0).toFixed(1)}초</div></div>
+            <div class="stat"><div class="k">코덱</div><div class="v">${esc(String(f.video_codec || 'h264').toUpperCase())} · ${esc(String(f.audio_codec || 'aac').toUpperCase())}</div></div>
+            <div class="stat"><div class="k">파일 크기</div><div class="v">${(Number(f.size || 0) / 1024 / 1024).toFixed(1)}MB</div></div>
+          </div>
+          <div class="btn-row">
+            <a class="btn primary big" href="${p.urls.download_final}" download>⬇ MP4 다운로드</a>
+            <button class="btn" data-action="copy-script">📋 대본 복사</button>
+            <button class="btn" data-action="copy-hashtags">#️⃣ 해시태그 복사</button>
+            <a class="btn" href="${p.urls.srt}" download>SRT 자막</a>
+            <a class="btn" href="${p.urls.ass}" download>ASS 자막</a>
+          </div>
+        </section>` : ''}
+
+        <div class="btn-row">
+          <button class="btn" data-action="go-step" data-stage="script">← 대본실</button>
+        </div>
+      </div>
+    </div>
+    `;
+  }
+
+  // ================================================================ modals
+  function renderModal() {
+    const root = $('#modal-root');
+    if (!state.modal) {
+      root.innerHTML = '';
+      document.body.style.overflow = '';
+      return;
+    }
+    document.body.style.overflow = 'hidden';
+    if (state.modal === 'archive') root.innerHTML = archiveModal();
+    else if (state.modal === 'settings') root.innerHTML = settingsModal();
+  }
+
+  function archiveModal() {
+    const items = state.projects || [];
+    return `<div class="modal-backdrop" data-action="modal-backdrop">
+      <div class="modal">
+        <div class="modal-head">
+          <h2>🗂️ 완성 보관함 <span class="count-pill">${items.length}</span></h2>
+          <div class="btn-row">
+            <button class="btn primary sm" data-action="archive-new">＋ 새 프로젝트</button>
+            <button class="close-btn" data-action="close-modal" title="닫기">✕</button>
+          </div>
+        </div>
+        <div class="modal-body">
+          ${items.length ? `<div class="archive-grid">${items.map(archiveCard).join('')}</div>`
+            : `<div class="empty-state"><div class="es-ico">🗂️</div><div class="es-title">아직 보관된 프로젝트가 없어요</div>분석실에서 샘플로 시작해 보세요.</div>`}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function archiveCard(it) {
+    return `<div class="archive-card">
+      <div class="archive-thumb">
+        ${it.thumb ? `<img src="${it.thumb}" alt="" loading="lazy">` : ''}
+        <span class="stage-badge">${esc(STAGE_LABELS[it.stage] || it.stage)}</span>
+        ${it.has_final ? `<span class="dur-badge">▶ ${Number(it.final_duration || 0).toFixed(1)}초</span>` : ''}
+      </div>
+      <div class="archive-info">
+        <div class="t">${esc(it.title)}</div>
+        <div class="m">${fmtDate(it.updated_at)} · 사진 ${it.photo_count}장 · 선택 ${it.selected_count}컷</div>
+      </div>
+      <div class="archive-actions">
+        <button class="btn primary sm" data-action="archive-open" data-id="${it.id}">열기</button>
+        ${it.has_final ? `<a class="btn sm" href="${it.final_file}" download>⬇ MP4</a>` : ''}
+        <button class="btn danger sm" data-action="archive-delete" data-id="${it.id}">삭제</button>
+      </div>
+    </div>`;
+  }
+
+  function openSettings() {
+    const s = state.settings;
+    if (!s) { toast('설정을 불러오지 못했습니다.', 'error'); return; }
+    state.settingsDraft = {
+      api_keys: {},
+      clear_keys: [],
+      video_provider: s.video_provider,
+      llm_provider: s.llm_provider,
+      tts_provider: s.tts_provider,
+      openai_model: s.openai_model,
+      gemini_model: s.gemini_model,
+      veo_model: s.veo_model,
+      default_voice: s.default_voice,
+      default_rate: s.default_rate,
+      remove_silence: s.remove_silence,
+      max_chars: s.max_chars,
+    };
+    state.modal = 'settings';
+    renderModal();
+  }
+
+  function keyRow(name) {
+    const meta = state.settings.keys[name];
+    const draft = state.settingsDraft;
+    const cleared = draft.clear_keys.includes(name);
+    const entered = draft.api_keys[name] || '';
+    const configured = meta.configured && !cleared;
+    const status = entered ? '새 키 입력됨' : configured ? `설정됨 · ${meta.masked}${meta.source === '.env' ? ' (.env)' : ''}` : cleared && meta.configured ? '지우기 예정' : '미설정';
+    const on = Boolean(entered) || configured;
+    return `<div class="key-row">
+      <div class="key-head">
+        <label>${esc(meta.label)}</label>
+        <span class="key-status ${on ? 'on' : ''}">${esc(status)}</span>
+      </div>
+      <div class="key-input-row">
+        <input class="input" type="password" autocomplete="off" spellcheck="false" data-key-input="${name}"
+          value="${esc(entered)}"
+          placeholder="${configured ? '변경하려면 새 키 입력 (' + esc(meta.masked) + ')' : 'API 키를 입력하세요'}">
+        ${(meta.configured || entered) ? `<button class="btn sm" data-action="clear-key" data-key="${name}">지우기</button>` : ''}
+      </div>
+      <div class="key-hint">${esc(meta.hint)}</div>
+    </div>`;
+  }
+
+  function settingsModal() {
+    const d = state.settingsDraft;
+    const s = state.settings;
+    const voices = s.voices || [];
+    return `<div class="modal-backdrop" data-action="modal-backdrop">
+      <div class="modal">
+        <div class="modal-head">
+          <h2>⚙️ 설정 · API 키</h2>
+          <button class="close-btn" data-action="close-modal" title="닫기">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="banner info"><span>🔐</span><div>키는 이 PC의 <code>data/settings.json</code> 에만 저장되고 화면에는 마스킹해서 보여 줍니다. 프로젝트 루트의 <code>.env</code> 파일에 적어도 동일하게 인식돼요. 키가 없어도 <b>무료 엔진</b>으로 전체 흐름이 동작합니다.</div></div>
+
+          <div class="settings-section">
+            <h3>🎞️ 영상 생성 (Image-to-Video)</h3>
+            <p class="sec-sub">기본은 무료 FFmpeg Ken Burns 엔진입니다. 키를 넣으면 영상실에서 Google Veo · Kling · Runway 로 전환할 수 있어요.</p>
+            ${keyRow('google_veo')}
+            <div class="grid-3" style="margin-bottom:12px">
+              <div><label class="field-label">Veo 모델</label><input class="input" data-setting-field="veo_model" value="${esc(d.veo_model || '')}"></div>
+            </div>
+            ${keyRow('kling_access_key')}
+            ${keyRow('kling_secret_key')}
+            ${keyRow('runway')}
+          </div>
+
+          <div class="settings-section">
+            <h3>✍️ 대본 LLM</h3>
+            <p class="sec-sub">기본은 무료 백코치 공식 템플릿입니다. 키를 넣으면 대본실에서 OpenAI / Gemini 로 전환할 수 있어요.</p>
+            ${keyRow('openai')}
+            ${keyRow('gemini')}
+            <div class="grid-3">
+              <div><label class="field-label">OpenAI 모델</label><input class="input" data-setting-field="openai_model" value="${esc(d.openai_model || '')}"></div>
+              <div><label class="field-label">Gemini 모델</label><input class="input" data-setting-field="gemini_model" value="${esc(d.gemini_model || '')}"></div>
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <h3>🎙️ 한국어 TTS</h3>
+            <p class="sec-sub">Edge-TTS(선혜·인준·현수)가 무료 기본으로 탑재되어 있습니다. 아래 키는 Typecast · ElevenLabs 연결 슬롯입니다.</p>
+            ${keyRow('typecast')}
+            ${keyRow('elevenlabs')}
+          </div>
+
+          <div class="settings-section">
+            <h3>🎛️ 기본값</h3>
+            <div class="grid-3">
+              <div>
+                <label class="field-label">기본 목소리</label>
+                <select class="input" data-setting-field="default_voice">
+                  ${voices.map((v) => `<option value="${v.id}" ${d.default_voice === v.id ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label class="field-label">기본 속도 (배)</label>
+                <input class="input" type="number" step="0.05" min="0.7" max="1.8" data-setting-field="default_rate" value="${esc(d.default_rate)}">
+              </div>
+              <div>
+                <label class="field-label">한 줄 자막 글자 수</label>
+                <input class="input" type="number" step="1" min="8" max="22" data-setting-field="max_chars" value="${esc(d.max_chars)}">
+              </div>
+            </div>
+            <label class="check-row" style="margin-top:12px">
+              <input type="checkbox" data-setting-field="remove_silence" ${d.remove_silence ? 'checked' : ''}>
+              <span>문장 사이 묵음·쉼 구간 자동 제거를 기본으로 켜기</span>
+            </label>
+          </div>
+
+          <div class="hint" style="margin-bottom:12px">.env 예시 · <code>GOOGLE_API_KEY=...</code> <code>OPENAI_API_KEY=...</code> <code>GEMINI_API_KEY=...</code> <code>RUNWAY_API_KEY=...</code> <code>KLING_ACCESS_KEY=...</code> <code>KLING_SECRET_KEY=...</code></p></div>
+          <div class="btn-row" style="justify-content:flex-end">
+            <button class="btn" data-action="close-modal">취소</button>
+            <button class="btn primary big" data-action="save-settings">💾 설정 저장</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  // ================================================================ actions
+  async function ensureProject() {
+    if (state.project) return state.project;
+    const r = await api('/api/projects', { method: 'POST', json: { title: '새 여행 쇼츠' } });
+    setProject(r, 'analysis');
+    await refreshProjects();
+    return state.project;
+  }
+
+  async function createSample() {
+    await withBusy('샘플 여수 오션뷰 풀빌라를 준비하고 있어요…', async () => {
+      try {
+        const r = await api('/api/projects/sample', { method: 'POST' });
+        setProject(r.project, 'photos');
+        await refreshProjects();
+        toast('샘플 준비 완료! 사진 7장이 추천 공식대로 선택되어 있어요.', 'success');
+      } catch (e) { toast(e.message, 'error'); }
+    });
+    render({ keepScroll: false });
+    window.scrollTo(0, 0);
+  }
+
+  async function analyzeUrl() {
+    const url = ($('#url-input') && $('#url-input').value || '').trim();
+    if (!url) { toast('숙소 URL을 입력해 주세요.', 'warn'); return; }
+    try {
+      await ensureProject();
+    } catch (e) { toast(e.message, 'error'); return; }
+    const memo = ($('#memo-input') && $('#memo-input').value || '').trim();
+    await withBusy('숙소 페이지를 분석하고 있어요…', async () => {
+      try {
+        const r = await api(`/api/projects/${state.project.id}/analyze`, { method: 'POST', json: { url, memo } });
+        updateProject(r.project);
+        const res = r.result || {};
+        if (res.blocked) toast('🚫 봇 차단 사이트예요. 사진 업로드 + 특징 메모로 이어가세요.', 'warn', 6000);
+        else if (res.status === 'ok') toast(`✅ 분석 완료! 사진 ${(r.project.photos || []).length}장을 모았습니다.`, 'success');
+        else if (res.status === 'empty') toast(res.message || '사진을 찾지 못했어요. 직접 업로드해 주세요.', 'warn', 6000);
+        else toast(res.message || '분석에 실패했어요.', 'error', 6000);
+        await refreshProjects();
+      } catch (e) { toast(e.message, 'error', 6000); }
+    });
+    render();
+  }
+
+  async function handleFiles(fileList) {
+    const files = Array.from(fileList || []).filter((f) => /^image\//.test(f.type) || /\.(jpe?g|png|webp)$/i.test(f.name));
+    if (!files.length) { toast('이미지 파일만 업로드할 수 있어요.', 'warn'); return; }
+    showBusy(`사진 ${files.length}장을 업로드하고 있어요…`);
+    try {
+      await ensureProject();
+      const fd = new FormData();
+      files.forEach((f) => fd.append('files', f));
+      const memoEl = $('#memo-input');
+      if (memoEl) fd.append('memo', memoEl.value || '');
+      const r = await api(`/api/projects/${state.project.id}/upload`, { method: 'POST', form: fd });
+      updateProject(r.project);
+      await refreshProjects();
+      toast(`📸 사진 ${r.added}장이 추가되었습니다.`, 'success');
+    } catch (e) {
+      toast(e.message, 'error', 6000);
+    } finally { hideBusy(); }
+    render();
+  }
+
+  async function saveMemo() {
+    const memoEl = $('#memo-input');
+    const memo = memoEl ? memoEl.value : '';
+    try {
+      if (!state.project) { await ensureProject(); }
+      const r = await api(`/api/projects/${state.project.id}`, { method: 'PATCH', json: { title: state.project.title, memo } });
+      updateProject(r.project);
+      if (r.project.analysis && r.project.analysis.region) {
+        toast(`💾 메모 저장됨 · 지역 추정: ${r.project.analysis.region}`, 'success');
+      } else toast('💾 메모가 저장되었습니다.', 'success');
+    } catch (e) { toast(e.message, 'error'); }
+    render();
+  }
+
+  // ---- photos save
+  function schedulePhotoSave(immediate = false) {
+    clearTimeout(state.photoSaveTimer);
+    const doSave = async () => {
+      const p = state.project;
+      if (!p) return;
+      try {
+        const payload = p.photos.map((x) => ({
+          id: x.id, tag: x.tag, selected: x.selected, camera: x.camera, effect: x.effect,
+          people: x.people, excluded: x.excluded, duration: x.duration,
+        }));
+        const r = await api(`/api/projects/${p.id}/photos`, { method: 'PATCH', json: { photos: payload } });
+        if (state.project && state.project.id === r.project.id) {
+          state.project.photos = r.project.photos;
+          state.project.updated_at = r.project.updated_at;
+        }
+      } catch (e) { toast('사진 설정 저장 실패: ' + e.message, 'error'); }
+    };
+    if (immediate) return doSave();
+    state.photoSaveTimer = setTimeout(doSave, 380);
+  }
+
+  function reindexPhotos() {
+    (state.project.photos || []).forEach((p, i) => { p.order = i + 1; });
+  }
+
+  function movePhoto(fromId, toId) {
+    const photos = state.project.photos || [];
+    const from = photos.findIndex((p) => p.id === fromId);
+    const to = photos.findIndex((p) => p.id === toId);
+    if (from < 0 || to < 0 || from === to) return;
+    const [item] = photos.splice(from, 1);
+    photos.splice(to, 0, item);
+    reindexPhotos();
+  }
+
+  async function confirmAndGenerate() {
+    const p = state.project;
+    if (!p) return;
+    await schedulePhotoSave(true);
+    let res;
+    try {
+      res = await api(`/api/projects/${p.id}/photos/confirm`, { method: 'POST' });
+    } catch (e) { toast(e.message, 'error', 5500); return; }
+    updateProject(res.project);
+    if (res.warning) toast(res.warning, 'warn');
+    const pid = p.id;
+    const videoProvider = state.videoProvider || 'free';
+    const scriptProvider = state.scriptProvider || 'free';
+    await withBusy('확정 완료! 영상 클립과 대본을 만들고 있어요…\n(무료 엔진 기준 약 15~30초)', async () => {
+      try {
+        const v = await api(`/api/projects/${pid}/video/generate`, { method: 'POST', json: { provider: videoProvider } });
+        updateProject(v.project);
+        const s = await api(`/api/projects/${pid}/script/generate`, { method: 'POST', json: { provider: scriptProvider } });
+        updateProject(s.project);
+        toast('🎞️ 클립과 대본이 준비되었습니다!', 'success');
+      } catch (e) {
+        toast(e.message, 'error', 6500);
+      }
+    });
+    state.stage = 'video';
+    render({ keepScroll: false });
+    window.scrollTo(0, 0);
+  }
+
+  async function generateVideo() {
+    const p = state.project;
+    if (!p) return;
+    const provider = state.videoProvider || 'free';
+    const info = state.settings.providers.video[provider];
+    if (info && !info.available) {
+      toast('이 엔진은 API 키가 필요해요. 설정 화면에서 키를 입력해 주세요.', 'warn');
+      return;
+    }
+    const text = provider === 'free'
+      ? '사진마다 Ken Burns 무빙 클립을 만들고 있어요…\n(컷당 2~3초, 총 15~25초)'
+      : 'AI Image-to-Video로 클립을 생성하고 있어요…\n(컷당 수십 초~수 분 걸릴 수 있어요)';
+    await withBusy(text, async () => {
+      try {
+        const r = await api(`/api/projects/${p.id}/video/generate`, { method: 'POST', json: { provider } });
+        updateProject(r.project);
+        toast(`🎞️ 클립 ${(r.project.video.clips || []).length}개를 만들었어요.`, 'success');
+      } catch (e) { toast(e.message, 'error', 7000); }
+    });
+    render();
+  }
+
+  // ---- script
+  async function saveScriptNow(silent = true) {
+    const p = state.project;
+    if (!p) return;
+    try {
+      const t = p.tts || {};
+      const r = await api(`/api/projects/${p.id}/script/update`, {
+        method: 'POST',
+        json: {
+          lines: p.script.lines || [],
+          hashtags: parseHashtags(($('#hashtags-input') && $('#hashtags-input').value) ?? (p.script.hashtags || []).join(' ')),
+          tts: { voice: t.voice, rate: t.rate, remove_silence: t.remove_silence, max_chars: t.max_chars, provider: t.provider },
+        },
+      });
+      updateProject(r.project);
+    } catch (e) { if (!silent) toast(e.message, 'error'); }
+  }
+  function scheduleScriptSave() {
+    clearTimeout(state.scriptSaveTimer);
+    state.scriptSaveTimer = setTimeout(() => saveScriptNow(true), 650);
+  }
+  function parseHashtags(str) {
+    return String(str || '').split(/[\s,]+/).map((s) => s.trim()).filter(Boolean).map((s) => (s.startsWith('#') ? s : '#' + s));
+  }
+
+  async function regenerateScript() {
+    const p = state.project;
+    if (!p) return;
+    const provider = state.scriptProvider || 'free';
+    const info = state.settings.providers.llm[provider];
+    if (info && !info.available) { toast('이 대본 엔진은 API 키가 필요해요. 설정에서 키를 입력해 주세요.', 'warn'); return; }
+    await withBusy(provider === 'free' ? '백코치 공식으로 대본을 쓰고 있어요…' : 'LLM이 대본을 쓰고 있어요…', async () => {
+      try {
+        const r = await api(`/api/projects/${p.id}/script/generate`, { method: 'POST', json: { provider } });
+        updateProject(r.project);
+        toast(`✍️ 대본 ${(r.project.script.lines || []).length}줄을 생성했어요.`, 'success');
+      } catch (e) { toast(e.message, 'error', 6000); }
+    });
+    render();
+  }
+
+  async function generateAudio() {
+    const p = state.project;
+    if (!p) return;
+    const t = p.tts || {};
+    if (!(p.script.lines || []).some((l) => (l.text || '').trim())) { toast('먼저 대본을 생성하거나 문장을 입력해 주세요.', 'warn'); return; }
+    await saveScriptNow(true);
+    await withBusy('한국어 음성을 합성하고 한 줄 자막을 만들고 있어요…\n(문장마다 합성하느라 10~25초 걸려요)', async () => {
+      try {
+        const r = await api(`/api/projects/${p.id}/audio/generate`, {
+          method: 'POST',
+          json: { voice: t.voice, rate: t.rate, remove_silence: t.remove_silence, max_chars: t.max_chars },
+        });
+        updateProject(r.project);
+        toast(`🎙️ 음성 ${Number(r.project.tts.duration || 0).toFixed(1)}초 · 자막 ${(r.project.tts.cues || []).length}개 cue 생성 완료`, 'success');
+      } catch (e) { toast(e.message, 'error', 7000); }
+    });
+    render();
+  }
+
+  async function composeFinal() {
+    const p = state.project;
+    if (!p) return;
+    const burn = $('#opt-subs') ? $('#opt-subs').checked : true;
+    const ad = $('#opt-ad') ? $('#opt-ad').checked : true;
+    state.finalOpts = { burn, ad };
+    await withBusy('클립을 잇고 자막·광고 표시를 입혀 최종 영상을 합성하고 있어요…\n(약 20~40초 걸려요)', async () => {
+      try {
+        const r = await api(`/api/projects/${p.id}/final/compose`, { method: 'POST', json: { burn_subtitles: burn, show_ad: ad } });
+        updateProject(r.project);
+        await refreshProjects();
+        toast('🎉 최종 영상이 완성되었습니다!', 'success');
+      } catch (e) { toast(e.message, 'error', 7000); }
+    });
+    render();
+  }
+
+  async function copyText(text, okMsg) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
+      else {
+        const ta = document.createElement('textarea');
+        ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+      }
+      toast(okMsg || '복사되었습니다.', 'success');
+    } catch (e) { toast('복사에 실패했어요. 직접 선택해서 복사해 주세요.', 'warn'); }
+  }
+
+  // ---- archive
+  async function archiveOpen(id) {
+    if (state.project && state.project.id === id) { state.modal = null; render(); return; }
+    await withBusy('프로젝트를 불러오고 있어요…', async () => {
+      try {
+        const r = await api(`/api/projects/${id}`);
+        setProject(r.project, r.project.stage);
+        state.modal = null;
+        render({ keepScroll: false });
+        window.scrollTo(0, 0);
+      } catch (e) { toast(e.message, 'error'); }
+    });
+  }
+  async function archiveDelete(id) {
+    const it = state.projects.find((x) => x.id === id);
+    if (!confirm(`'${it ? it.title : id}' 프로젝트를 삭제할까요?\n되돌릴 수 없습니다.`)) return;
+    try {
+      await api(`/api/projects/${id}`, { method: 'DELETE' });
+      if (state.project && state.project.id === id) setProject(null);
+      await refreshProjects();
+      toast('프로젝트를 삭제했습니다.', 'success');
+    } catch (e) { toast(e.message, 'error'); }
+    render();
+  }
+  async function archiveNew() {
+    try {
+      const r = await api('/api/projects', { method: 'POST', json: { title: '새 여행 쇼츠' } });
+      setProject(r, 'analysis');
+      state.modal = null;
+      await refreshProjects();
+      render({ keepScroll: false });
+      window.scrollTo(0, 0);
+    } catch (e) { toast(e.message, 'error'); }
+  }
+
+  // ---- settings
+  async function saveSettings() {
+    const d = state.settingsDraft;
+    if (!d) return;
+    const keys = {};
+    Object.entries(d.api_keys || {}).forEach(([k, v]) => { if (v && v.trim()) keys[k] = v.trim(); });
+    await withBusy('설정을 저장하고 있어요…', async () => {
+      try {
+        const payload = {
+          api_keys: keys,
+          clear_keys: d.clear_keys || [],
+          video_provider: d.video_provider,
+          llm_provider: d.llm_provider,
+          tts_provider: d.tts_provider,
+          openai_model: d.openai_model,
+          gemini_model: d.gemini_model,
+          veo_model: d.veo_model,
+          default_voice: d.default_voice,
+          default_rate: Number(d.default_rate) || 1.2,
+          remove_silence: Boolean(d.remove_silence),
+          max_chars: Number(d.max_chars) || 15,
+        };
+        state.settings = await api('/api/settings', { method: 'PUT', json: payload });
+        state.modal = null;
+        toast('💾 설정이 저장되었습니다.', 'success');
+      } catch (e) { toast(e.message, 'error', 6000); }
+    });
+    render();
+  }
+
+  // ================================================================ events
+  function goStage(stage) {
+    if (!STAGES.some((s) => s.id === stage)) return;
+    if (!stageAvailable(stage)) return;
+    state.stage = stage;
+    render({ keepScroll: false });
+    window.scrollTo(0, 0);
+  }
+
+  async function onClick(e) {
+    const el = e.target.closest('[data-action]');
+    if (!el) return;
+    const action = el.dataset.action;
+    const card = el.closest('.photo-card');
+    const pid = card && card.dataset.id;
+
+    switch (action) {
+      case 'go-home': {
+        if (state.project) goStage(state.project.stage || 'analysis');
+        return;
+      }
+      case 'open-archive': {
+        await refreshProjects();
+        state.modal = 'archive';
+        renderModal();
+        return;
+      }
+      case 'open-settings': openSettings(); return;
+      case 'close-modal': state.modal = null; renderModal(); return;
+      case 'modal-backdrop': if (e.target === el) { state.modal = null; renderModal(); } return;
+      case 'archive-new': archiveNew(); return;
+      case 'archive-open': archiveOpen(el.dataset.id); return;
+      case 'archive-delete': archiveDelete(el.dataset.id); return;
+      case 'go-step': goStage(el.dataset.stage); return;
+      case 'sample': createSample(); return;
+      case 'analyze-url': analyzeUrl(); return;
+      case 'pick-files': {
+        const fi = $('#file-input');
+        if (fi) fi.click();
+        return;
+      }
+      case 'save-memo': saveMemo(); return;
+      case 'confirm-photos': confirmAndGenerate(); return;
+      case 'toggle-people': {
+        const ph = state.project.photos.find((x) => x.id === pid);
+        if (ph) { ph.people = !ph.people; render(); schedulePhotoSave(); }
+        return;
+      }
+      case 'toggle-exclude': {
+        const ph = state.project.photos.find((x) => x.id === pid);
+        if (ph) { ph.excluded = !ph.excluded; if (ph.excluded) ph.selected = false; render(); schedulePhotoSave(); }
+        return;
+      }
+      case 'pick-video-provider': {
+        const info = state.settings.providers.video[el.dataset.provider];
+        if (info && !info.available) {
+          const req = (info.requires || []).map((k) => state.settings.keys[k]?.label || k).join(', ');
+          toast(`🔒 ${info.label}은(는) API 키가 필요해요: ${req} — 설정 화면에서 입력하세요.`, 'warn', 5000);
+          return;
+        }
+        state.videoProvider = el.dataset.provider;
+        render();
+        return;
+      }
+      case 'generate-video': generateVideo(); return;
+      case 'pick-script-provider': {
+        const info = state.settings.providers.llm[el.dataset.provider];
+        if (info && !info.available) {
+          const req = (info.requires || []).map((k) => state.settings.keys[k]?.label || k).join(', ');
+          toast(`🔒 ${info.label}은(는) API 키가 필요해요: ${req} — 설정 화면에서 입력하세요.`, 'warn', 5000);
+          return;
+        }
+        state.scriptProvider = el.dataset.provider;
+        render();
+        return;
+      }
+      case 'regenerate-script': regenerateScript(); return;
+      case 'add-line': {
+        state.project.script.lines = state.project.script.lines || [];
+        state.project.script.lines.push({ type: 'body', text: '' });
+        await saveScriptNow(true);
+        render();
+        const texts = $$('.line-text');
+        if (texts.length) texts[texts.length - 1].focus();
+        return;
+      }
+      case 'line-up':
+      case 'line-down': {
+        const row = el.closest('.line-row');
+        const i = Number(row.dataset.idx);
+        const lines = state.project.script.lines;
+        const j = action === 'line-up' ? i - 1 : i + 1;
+        if (j < 0 || j >= lines.length) return;
+        [lines[i], lines[j]] = [lines[j], lines[i]];
+        await saveScriptNow(true);
+        render();
+        return;
+      }
+      case 'line-del': {
+        const row = el.closest('.line-row');
+        const i = Number(row.dataset.idx);
+        state.project.script.lines.splice(i, 1);
+        await saveScriptNow(true);
+        render();
+        return;
+      }
+      case 'copy-script': copyText((state.project.texts && state.project.texts.script) || buildScriptText(), '📋 대본이 복사되었습니다.'); return;
+      case 'copy-hashtags': {
+        const tags = (state.project.script.hashtags || []).join(' ');
+        copyText(tags || (state.project.texts && state.project.texts.hashtags) || '', '해시태그가 복사되었습니다.');
+        return;
+      }
+      case 'generate-audio': generateAudio(); return;
+      case 'compose-final': composeFinal(); return;
+      case 'clear-key': {
+        const key = el.dataset.key;
+        const d = state.settingsDraft;
+        d.api_keys[key] = '';
+        if (!d.clear_keys.includes(key)) d.clear_keys.push(key);
+        renderModal();
+        return;
+      }
+      case 'save-settings': saveSettings(); return;
+      default: return;
+    }
+  }
+
+  function buildScriptText() {
+    const s = (state.project && state.project.script) || {};
+    const body = (s.lines || []).map((l) => (l.text || '').trim()).filter(Boolean).join('\n');
+    return body + ((s.hashtags || []).length ? '\n\n' + s.hashtags.join(' ') : '');
+  }
+
+  async function onChange(e) {
+    const el = e.target;
+    if (el.id === 'file-input') {
+      await handleFiles(el.files);
+      el.value = '';
+      return;
+    }
+    if (el.id === 'project-title') {
+      const title = el.value.trim() || '새 여행 쇼츠';
+      try {
+        const r = await api(`/api/projects/${state.project.id}`, { method: 'PATCH', json: { title } });
+        updateProject(r.project);
+        toast('프로젝트 이름이 저장되었습니다.', 'success');
+      } catch (err) { toast(err.message, 'error'); }
+      return;
+    }
+    if (el.id === 'memo-input-photos') {
+      try {
+        const r = await api(`/api/projects/${state.project.id}/photos`, { method: 'PATCH', json: { photos: state.project.photos.map((x) => ({ id: x.id })), memo: el.value } });
+        updateProject(r.project);
+        toast('💾 메모가 저장되었습니다.', 'success');
+      } catch (err) { toast(err.message, 'error'); }
+      return;
+    }
+    if (el.id === 'tts-voice') {
+      state.project.tts.voice = el.value;
+      await saveScriptNow(true);
+      return;
+    }
+    if (el.id === 'tts-silence') {
+      state.project.tts.remove_silence = el.checked;
+      await saveScriptNow(true);
+      return;
+    }
+    if (el.id === 'tts-rate' || el.id === 'tts-maxchars') {
+      state.project.tts.rate = Number($('#tts-rate').value);
+      state.project.tts.max_chars = Number($('#tts-maxchars').value);
+      await saveScriptNow(true);
+      return;
+    }
+    if (el.id === 'hashtags-input') {
+      state.project.script.hashtags = parseHashtags(el.value);
+      await saveScriptNow(true);
+      return;
+    }
+    if (el.id === 'opt-subs' || el.id === 'opt-ad') {
+      state.finalOpts = { burn: $('#opt-subs').checked, ad: $('#opt-ad').checked };
+      return;
+    }
+    if (el.dataset && el.dataset.settingField) {
+      const f = el.dataset.settingField;
+      const d = state.settingsDraft;
+      if (el.type === 'checkbox') d[f] = el.checked;
+      else if (f === 'default_rate' || f === 'max_chars') d[f] = Number(el.value) || (f === 'default_rate' ? 1.2 : 15);
+      else d[f] = el.value;
+      return;
+    }
+    if (el.dataset && el.dataset.action === 'line-type') {
+      const row = el.closest('.line-row');
+      const i = Number(row.dataset.idx);
+      state.project.script.lines[i].type = el.value;
+      await saveScriptNow(true);
+      render();
+      return;
+    }
+    // --- photo card controls
+    const card = el.closest('.photo-card');
+    if (!card) return;
+    const ph = state.project.photos.find((x) => x.id === card.dataset.id);
+    if (!ph) return;
+    if (el.dataset.action === 'toggle-select') {
+      if (el.checked) {
+        const selCount = selectedPhotos().length;
+        if (selCount >= 9) {
+          toast('한 번에 최대 9컷까지 선택할 수 있어요. 먼저 다른 컷의 체크를 풀어 주세요.', 'warn');
+          el.checked = false;
+          return;
+        }
+        ph.selected = true;
+      } else {
+        ph.selected = false;
+      }
+      render();
+      schedulePhotoSave();
+      return;
+    }
+    if (el.dataset.action === 'order-input') {
+      const photos = state.project.photos;
+      const idx = photos.findIndex((x) => x.id === ph.id);
+      let n = parseInt(el.value, 10);
+      if (isNaN(n)) n = idx + 1;
+      n = Math.min(Math.max(n, 1), photos.length);
+      const [item] = photos.splice(idx, 1);
+      photos.splice(n - 1, 0, item);
+      reindexPhotos();
+      render();
+      schedulePhotoSave();
+      return;
+    }
+    if (el.dataset.field) {
+      const f = el.dataset.field;
+      if (f === 'duration') ph.duration = parseFloat(el.value);
+      else ph[f] = el.value;
+      render();
+      schedulePhotoSave();
+      return;
+    }
+  }
+
+  function onInput(e) {
+    const el = e.target;
+    if (el.id === 'memo-input') {
+      if (state.project) state.project.analysis.memo = el.value;
+      return;
+    }
+    if (el.id === 'project-title') return;
+    if (el.id === 'tts-rate') {
+      const v = Number(el.value);
+      state.project.tts.rate = v;
+      const lbl = $('#tts-rate-val'); if (lbl) lbl.textContent = v.toFixed(2) + 'x';
+      return;
+    }
+    if (el.id === 'tts-maxchars') {
+      const v = Number(el.value);
+      state.project.tts.max_chars = v;
+      const lbl = $('#tts-maxchars-val'); if (lbl) lbl.textContent = v + '자';
+      return;
+    }
+    if (el.id === 'hashtags-input') {
+      state.project.script.hashtags = parseHashtags(el.value);
+      return;
+    }
+    if (el.classList.contains('line-text')) {
+      const row = el.closest('.line-row');
+      const i = Number(row.dataset.idx);
+      if (state.project.script.lines[i]) {
+        state.project.script.lines[i].text = el.value;
+        autoGrow(el);
+        scheduleScriptSave();
+      }
+      return;
+    }
+    if (el.dataset && el.dataset.keyInput) {
+      if (state.settingsDraft) state.settingsDraft.api_keys[el.dataset.keyInput] = el.value;
+      return;
+    }
+    if (el.dataset && el.dataset.settingField) {
+      const d = state.settingsDraft; if (!d) return;
+      const f = el.dataset.settingField;
+      if (el.type === 'checkbox') d[f] = el.checked;
+      else if (f === 'default_rate' || f === 'max_chars') d[f] = Number(el.value);
+      else d[f] = el.value;
+    }
+  }
+
+  function onKeydown(e) {
+    if (e.key === 'Escape' && state.modal) { state.modal = null; renderModal(); }
+    if (e.key === 'Enter' && e.target && e.target.id === 'url-input') { e.preventDefault(); analyzeUrl(); }
+  }
+
+  // ---- drag & drop (photo reorder + file upload)
+  function setupDragDrop() {
+    const main = $('#main');
+    main.addEventListener('dragstart', (e) => {
+      const card = e.target.closest && e.target.closest('.photo-card');
+      if (!card) return;
+      if (e.target.closest('select,input,button,textarea')) { e.preventDefault(); return; }
+      state.dragId = card.dataset.id;
+      card.classList.add('dragging');
+      if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', state.dragId); }
+    });
+    main.addEventListener('dragover', (e) => {
+      const dz = e.target.closest && e.target.closest('#dropzone');
+      if (dz) { e.preventDefault(); dz.classList.add('drag'); return; }
+      const card = e.target.closest && e.target.closest('.photo-card');
+      if (card && state.dragId && card.dataset.id !== state.dragId) {
+        e.preventDefault();
+        $$('.photo-card.drag-over').forEach((c) => c.classList.remove('drag-over'));
+        card.classList.add('drag-over');
+      }
+    });
+    main.addEventListener('drop', (e) => {
+      const dz = e.target.closest && e.target.closest('#dropzone');
+      if (dz) {
+        e.preventDefault();
+        dz.classList.remove('drag');
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) handleFiles(e.dataTransfer.files);
+        return;
+      }
+      const card = e.target.closest && e.target.closest('.photo-card');
+      if (card && state.dragId) {
+        e.preventDefault();
+        const moving = state.dragId;
+        state.dragId = null;
+        $$('.photo-card.drag-over,.photo-card.dragging').forEach((c) => c.classList.remove('drag-over', 'dragging'));
+        if (card.dataset.id !== moving) {
+          movePhoto(moving, card.dataset.id);
+          render();
+          schedulePhotoSave();
+        }
+        return;
+      }
+      // 사진방 카드 밖에 드롭한 파일도 업로드로 처리
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length && /^image\//.test((e.dataTransfer.files[0].type || ''))) {
+        e.preventDefault();
+        handleFiles(e.dataTransfer.files);
+      }
+    });
+    main.addEventListener('dragend', () => {
+      state.dragId = null;
+      $$('.photo-card.dragging,.photo-card.drag-over').forEach((c) => c.classList.remove('dragging', 'drag-over'));
+      $$('#dropzone.drag').forEach((c) => c.classList.remove('drag'));
+    });
+    // 파일 드래그 시 브라우저가 사진을 열어버리지 않도록
+    window.addEventListener('dragover', (e) => {
+      if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+        if (!e.target.closest || !e.target.closest('#dropzone')) e.preventDefault();
+      }
+    });
+    window.addEventListener('drop', (e) => {
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+        if (!(e.target.closest && e.target.closest('#dropzone')) && state.stage === 'analysis') {
+          e.preventDefault();
+          handleFiles(e.dataTransfer.files);
+        }
+      }
+    });
+  }
+
+  // ================================================================ init
+  async function init() {
+    document.addEventListener('click', (e) => { onClick(e).catch((err) => toast(err.message || String(err), 'error')); });
+    document.addEventListener('change', (e) => { onChange(e).catch((err) => toast(err.message || String(err), 'error')); });
+    document.addEventListener('input', onInput);
+    document.addEventListener('keydown', onKeydown);
+    setupDragDrop();
+
+    try {
+      const [health, settings] = await Promise.all([api('/api/health'), api('/api/settings')]);
+      state.health = health;
+      state.settings = settings;
+    } catch (e) {
+      toast('서버 상태를 확인하지 못했어요: ' + e.message, 'error', 6000);
+    }
+    await refreshProjects();
+    const last = localStorage.getItem('tss_project');
+    if (last) {
+      try {
+        const r = await api('/api/projects/' + last);
+        setProject(r.project, r.project.stage);
+      } catch (e) {
+        localStorage.removeItem('tss_project');
+      }
+    }
+    state.initialized = true;
+    render({ keepScroll: false });
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();

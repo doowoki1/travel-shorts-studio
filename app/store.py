@@ -1,0 +1,192 @@
+"""프로젝트 저장소: data/projects/<project_id>/project.json + 미디어 파일."""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from . import config
+
+_lock = threading.RLock()
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+def new_id(n: int = 10) -> str:
+    return uuid.uuid4().hex[:n]
+
+
+def project_dir(pid: str) -> Path:
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{4,40}", pid or ""):
+        raise ValueError("잘못된 프로젝트 ID입니다.")
+    return config.PROJECTS_DIR / pid
+
+
+def project_file(pid: str) -> Path:
+    return project_dir(pid) / "project.json"
+
+
+def ensure_project_dirs(pid: str) -> Path:
+    d = project_dir(pid)
+    for sub in ("source", "clips", "audio", "subs", "output", "work", "fonts"):
+        (d / sub).mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def default_tts_settings() -> dict[str, Any]:
+    s = config.load_settings()
+    return {
+        "provider": s.get("tts_provider", "edge"),
+        "voice": s.get("default_voice", "ko-KR-SunHiNeural"),
+        "rate": float(s.get("default_rate", 1.2) or 1.2),
+        "remove_silence": bool(s.get("remove_silence", True)),
+        "max_chars": int(s.get("max_chars", 15) or 15),
+        "audio_file": "",
+        "duration": 0.0,
+        "cues": [],
+        "srt_file": "",
+        "ass_file": "",
+        "line_times": [],
+    }
+
+
+def new_project(title: str | None = None) -> dict[str, Any]:
+    pid = new_id()
+    ts = now_iso()
+    project: dict[str, Any] = {
+        "id": pid,
+        "title": title or "새 여행 쇼츠",
+        "created_at": ts,
+        "updated_at": ts,
+        "stage": "analysis",  # analysis | photos | video | script | final
+        "analysis": {
+            "source": None,      # sample | url | upload
+            "url": "",
+            "site_name": "",
+            "title": "",
+            "description": "",
+            "memo": "",
+            "region": "",
+            "blocked": False,
+            "message": "",
+            "warnings": [],
+        },
+        "photos": [],
+        "video": {"provider": "free", "clips": [], "duration": 0.0, "generated_at": ""},
+        "script": {"provider": "free", "lines": [], "hashtags": [], "generated": False, "generated_at": ""},
+        "tts": default_tts_settings(),
+        "final": None,
+    }
+    ensure_project_dirs(pid)
+    save_project(project)
+    return project
+
+
+def save_project(project: dict[str, Any]) -> dict[str, Any]:
+    pid = project["id"]
+    with _lock:
+        d = ensure_project_dirs(pid)
+        project["updated_at"] = now_iso()
+        tmp = d / "project.json.tmp"
+        tmp.write_text(json.dumps(project, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(d / "project.json")
+    return project
+
+
+def load_project(pid: str) -> dict[str, Any] | None:
+    with _lock:
+        try:
+            f = project_file(pid)
+        except ValueError:
+            return None
+        if not f.exists():
+            return None
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        if not isinstance(data, dict) or "id" not in data:
+            return None
+        # 새 필드 기본값 보정 (구버전 프로젝트 호환)
+        base = {
+            "video": {"provider": "free", "clips": [], "duration": 0.0, "generated_at": ""},
+            "script": {"provider": "free", "lines": [], "hashtags": [], "generated": False, "generated_at": ""},
+            "tts": default_tts_settings(),
+        }
+        for k, v in base.items():
+            if k not in data or not isinstance(data.get(k), dict):
+                data[k] = v
+            else:
+                for kk, vv in v.items():
+                    data[k].setdefault(kk, vv)
+        return data
+
+
+def list_projects() -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    if not config.PROJECTS_DIR.exists():
+        return items
+    for d in config.PROJECTS_DIR.iterdir():
+        if not d.is_dir():
+            continue
+        p = load_project(d.name)
+        if not p:
+            continue
+        photos = p.get("photos") or []
+        selected = [ph for ph in photos if ph.get("selected") and not ph.get("excluded")]
+        thumb = None
+        first = selected[0] if selected else (photos[0] if photos else None)
+        if first and _exists(p["id"], first.get("file", "")):
+            thumb = f"/media/{p['id']}/{first.get('file', '')}"
+        final = p.get("final") or {}
+        items.append({
+            "id": p["id"],
+            "title": p.get("title") or "제목 없음",
+            "stage": p.get("stage", "analysis"),
+            "created_at": p.get("created_at", ""),
+            "updated_at": p.get("updated_at", ""),
+            "photo_count": len(photos),
+            "selected_count": len(selected),
+            "has_script": bool((p.get("script") or {}).get("lines")),
+            "has_clips": bool((p.get("video") or {}).get("clips")),
+            "has_final": bool(final.get("file")),
+            "final_duration": final.get("duration", 0),
+            "final_file": (f"/media/{p['id']}/{final.get('file', '')}?v={final.get('created_at', '')}"
+                           if final.get("file") and _exists(p["id"], final["file"]) else None),
+            "thumb": thumb,
+        })
+    items.sort(key=lambda x: x.get("updated_at") or "", reverse=True)
+    return items
+
+
+def _exists(pid: str, rel: str) -> bool:
+    try:
+        return (project_dir(pid) / rel).exists()
+    except (ValueError, OSError):
+        return False
+
+
+def delete_project(pid: str) -> bool:
+    with _lock:
+        try:
+            d = project_dir(pid)
+        except ValueError:
+            return False
+        if not d.exists():
+            return False
+        shutil.rmtree(d, ignore_errors=True)
+        return True
+
+
+def media_url(pid: str, rel: str | None) -> str | None:
+    if not rel:
+        return None
+    rel = rel.lstrip("/")
+    return f"/media/{pid}/{rel}?v={int(datetime.now().timestamp())}"

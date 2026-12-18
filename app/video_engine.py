@@ -1,0 +1,208 @@
+"""3단계 영상실 — 무료 FFmpeg 엔진: 사진 1장 → 9:16 1080×1920 Ken Burns 클립(2.5~3.5초)."""
+from __future__ import annotations
+
+import hashlib
+import random
+from pathlib import Path
+from typing import Any
+
+from PIL import Image, ImageOps
+
+from . import config, overlays
+from .ffmpeg_utils import FFmpegRunError, probe_media, run_ffmpeg
+
+CAMERA_MOVES: dict[str, str] = {
+    "zoom_in": "줌인",
+    "zoom_out": "줌아웃",
+    "pan_lr": "좌우패닝",
+    "drone_up": "드론상승",
+}
+EFFECTS: dict[str, str] = {
+    "none": "기본",
+    "mist": "온천 김/안개",
+    "sparkle": "반짝임",
+}
+
+# Ken Burns 계산용 고해상도 작업 캔버스 (1080x1920의 2배)
+WORK_W, WORK_H = config.VIDEO_W * 2, config.VIDEO_H * 2
+
+
+def clamp_duration(d: float) -> float:
+    return float(min(max(float(d or config.SAMPLE_DURATION), config.MIN_CUT_DURATION), config.MAX_CUT_DURATION))
+
+
+def _prepare_base_image(src: Path, dst: Path, people: bool) -> Path:
+    """9:16 으로 꽉 차게 크롭·리사이즈(+ 무료 '사람 넣기' 실루엣 합성) 후 PNG 저장."""
+    im = Image.open(src)
+    im = ImageOps.exif_transpose(im).convert("RGB")
+    sw, sh = im.size
+    target_ratio = WORK_W / WORK_H
+    ratio = sw / sh
+    if ratio > target_ratio:      # 원본이 더 넓으면 좌우 크롭
+        new_w = int(sh * target_ratio)
+        x0 = (sw - new_w) // 2
+        im = im.crop((x0, 0, x0 + new_w, sh))
+    elif ratio < target_ratio:    # 원본이 더 길면 위쪽을 살짝 남기고 세로 크롭
+        new_h = int(sw / target_ratio)
+        y0 = int((sh - new_h) * 0.42)
+        im = im.crop((0, y0, sw, y0 + new_h))
+    im = im.resize((WORK_W, WORK_H), Image.LANCZOS)
+    if people:
+        ov_path = overlays.ensure_people_overlay()
+        ov = Image.open(ov_path).convert("RGBA").resize((WORK_W, WORK_H), Image.LANCZOS)
+        im = Image.alpha_composite(im.convert("RGBA"), ov).convert("RGB")
+    im.save(dst, "PNG", compress_level=3)
+    return dst
+
+
+def _kenburns_expr(camera: str, frames: int, reverse: bool = False) -> tuple[str, str, str]:
+    n = max(frames - 1, 1)
+    p = f"(on/{n})"
+    center_x = "iw/2-(iw/zoom/2)"
+    center_y = "ih/2-(ih/zoom/2)"
+    if camera == "zoom_out":
+        z = f"1.13-0.13*{p}"
+        x, y = center_x, center_y
+    elif camera == "pan_lr":
+        z = "1.16"
+        if reverse:
+            x = f"(iw-iw/zoom)*(1-{p})"
+        else:
+            x = f"(iw-iw/zoom)*{p}"
+        y = center_y
+    elif camera == "drone_up":
+        z = "1.18-0.03*" + p
+        x = center_x
+        y = f"(ih-ih/zoom)*(1-{p})"
+    else:  # zoom_in
+        z = f"1+0.13*{p}"
+        x, y = center_x, center_y
+    return z, x, y
+
+
+def _sparkle_inputs(rng: random.Random) -> list[dict[str, Any]]:
+    """반짝임 위치/타이밍 파라미터 7개."""
+    out = []
+    sizes = [64, 88, 108, 76, 96, 62, 104, 80]
+    for i in range(8):
+        size = sizes[i]
+        out.append({
+            "x": rng.randint(20, config.VIDEO_W - size - 20),
+            "y": rng.randint(140, int(config.VIDEO_H * 0.66)),
+            "size": size,
+            "period": round(rng.uniform(1.5, 2.3), 2),
+            "on": round(rng.uniform(0.30, 0.52), 2),
+            "off": round(rng.uniform(0.0, 2.2), 2),
+        })
+    return out
+
+
+def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, duration: float | None = None,
+                index: int = 0, log: list[str] | None = None) -> dict[str, Any]:
+    """사진 1장을 Ken Burns 무빙 클립 MP4 로 렌더링한다."""
+    dur = clamp_duration(duration if duration is not None else photo.get("duration", config.SAMPLE_DURATION))
+    frames = max(2, int(round(dur * config.FPS)))
+    camera = photo.get("camera") if photo.get("camera") in CAMERA_MOVES else "zoom_in"
+    effect = photo.get("effect") if photo.get("effect") in EFFECTS else "none"
+    people = bool(photo.get("people"))
+    reverse = (index % 2 == 1)  # 좌우패닝 방향을 컷마다 번갈아
+
+    src = project_dir / photo["file"]
+    if not src.exists():
+        raise FileNotFoundError(f"사진 파일이 없습니다: {photo['file']}")
+    work_dir = project_dir / "work"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    base_png = work_dir / f"base_{photo['id']}.png"
+    _prepare_base_image(src, base_png, people)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    z, x, y = _kenburns_expr(camera, frames, reverse)
+    kb = (f"zoompan=z='{z}':x='{x}':y='{y}':d={frames}:s={config.VIDEO_W}x{config.VIDEO_H}"
+          f":fps={config.FPS}")
+
+    inputs: list[str] = ["-i", str(base_png)]
+    if effect == "mist":
+        fog = overlays.ensure_fog_texture()
+        t_in = f"{dur + 0.3:.2f}"
+        inputs += ["-loop", "1", "-framerate", str(config.FPS), "-t", t_in, "-i", str(fog)]
+        inputs += ["-loop", "1", "-framerate", str(config.FPS), "-t", t_in, "-i", str(fog)]
+        fc = (
+            f"[0:v]{kb},format=rgba[kb];"
+            f"[1:v]format=rgba,colorchannelmixer=aa=0.95[fg1];"
+            f"[2:v]format=rgba,colorchannelmixer=aa=0.55[fg2];"
+            f"[kb][fg1]overlay=x='-34+22*sin(t*0.7)':y='-26-t*20':format=auto[k1];"
+            f"[k1][fg2]overlay=x='22-26*sin(t*0.5)':y='-74-t*13':format=auto,format=yuv420p[vout]"
+        )
+    elif effect == "sparkle":
+        rng = random.Random(int(hashlib.md5(f"{photo.get('id', '')}-{index}".encode()).hexdigest()[:8], 16))
+        sparks = _sparkle_inputs(rng)
+        sprite = overlays.ensure_sparkle_sprite()
+        t_in = f"{dur + 0.3:.2f}"
+        for _ in sparks:
+            inputs += ["-loop", "1", "-framerate", str(config.FPS), "-t", t_in, "-i", str(sprite)]
+        parts = [f"[0:v]{kb},format=yuv420p[kb];"]
+        prev = "kb"
+        for j, sp in enumerate(sparks):
+            idx = j + 1
+            parts.append(f"[{idx}:v]scale={sp['size']}:{sp['size']},format=rgba[s{j}];")
+            nxt = f"k{j}"
+            parts.append(
+                f"[{prev}][s{j}]overlay=x={sp['x']}:y={sp['y']}"
+                f":enable='lt(mod(t+{sp['off']},{sp['period']}),{sp['on']})':format=auto[{nxt}];"
+            )
+            prev = nxt
+        parts.append(f"[{prev}]format=yuv420p[vout]")
+        fc = "".join(parts)
+    else:
+        fc = f"[0:v]{kb},format=yuv420p[vout]"
+
+    args = ["-y", *inputs, "-filter_complex", fc, "-map", "[vout]", "-frames:v", str(frames),
+            "-r", str(config.FPS), "-c:v", "libx264", "-preset", "fast", "-crf", "19",
+            "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an", str(out_path)]
+    try:
+        run_ffmpeg(args, timeout=300)
+    except FFmpegRunError:
+        if log is not None:
+            log.append(f"clip render failed ({photo.get('id')}); retry with plain zoom")
+        # 효과 필터 실패 시 기본 엔진으로 한 번 더 시도 (안정성)
+        fc_plain = f"[0:v]{kb},format=yuv420p[vout]"
+        args = ["-y", "-i", str(base_png), "-filter_complex", fc_plain, "-map", "[vout]", "-frames:v", str(frames),
+                "-r", str(config.FPS), "-c:v", "libx264", "-preset", "fast", "-crf", "19",
+                "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an", str(out_path)]
+        run_ffmpeg(args, timeout=300)
+    finally:
+        try:
+            base_png.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    info = probe_media(out_path)
+    return {
+        "photo_id": photo.get("id"),
+        "file": str(out_path.relative_to(project_dir)).replace("\\", "/"),
+        "duration": round(float(info.get("duration") or dur), 3),
+        "camera": camera,
+        "effect": effect,
+        "people": people,
+        "provider": "free",
+    }
+
+
+def build_prompt_for_photo(photo: dict[str, Any], analysis: dict[str, Any] | None = None) -> str:
+    """유료 Image-to-Video 어댑터(Veo/Kling/Runway)에 넘길 프롬프트."""
+    analysis = analysis or {}
+    place = analysis.get("title") or "travel accommodation"
+    tag = photo.get("tag", "")
+    cam = CAMERA_MOVES.get(photo.get("camera", "zoom_in"), "slow push in")
+    bits = [f"Cinematic vertical travel shot of {place}"]
+    if tag:
+        bits.append(f"{tag} scene")
+    bits.append(f"camera move: {cam}, gentle natural motion, ocean breeze, soft sunlight, "
+                "photorealistic, 9:16, no text, no watermark")
+    if photo.get("effect") == "mist":
+        bits.append("drifting warm steam and light mist")
+    elif photo.get("effect") == "sparkle":
+        bits.append("sparkling sunlight glints on the water")
+    if photo.get("people"):
+        bits.append("a couple seen from behind enjoying the view")
+    return ", ".join(bits)

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>AI 여행 쇼츠 스튜디오</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='24' fill='%230e7c86'/><text y='72' x='50' font-size='58' text-anchor='middle'>🎬</text></svg>">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand" data-action="go-home" role="button" tabindex="0" title="처음 화면">
+          <div class="brand-mark">🎬</div>
+          <div class="brand-text">
+            <div class="brand-title">AI 여행 쇼츠 스튜디오</div>
+            <div class="brand-sub">TRAVEL SHORTS STUDIO</div>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span id="health-chip" class="chip"></span>
+          <button class="btn ghost" data-action="open-archive">🗂️ 완성 보관함 <span id="archive-count" class="count-pill">0</span></button>
+          <button class="btn ghost" data-action="open-settings">⚙️ 설정 <span class="dot" id="settings-dot"></span></button>
+        </div>
+      </div>
+    </header>
+
+    <nav class="stepper-wrap" aria-label="제작 단계">
+      <ol id="stepper" class="stepper"></ol>
+    </nav>
+
+    <main id="main" class="main"></main>
+  </div>
+
+  <div id="overlay" class="overlay hidden" role="alertdialog" aria-live="polite">
+    <div class="overlay-card">
+      <div class="spinner"></div>
+      <div id="overlay-text" class="overlay-text">작업 중…</div>
+      <div class="overlay-sub">잠시만 기다려 주세요</div>
+    </div>
+  </div>
+
+  <div id="toasts" class="toasts"></div>
+  <div id="modal-root"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
