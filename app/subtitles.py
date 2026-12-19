@@ -1,4 +1,10 @@
-"""한 줄 자막: 문장 → 14~16자 내외 줄바꿈 청크 → cue 타이밍 → SRT / ASS 파일."""
+"""한 줄 자막: 문장 → 14~16자 내외 줄바꿈 청크 → cue 타이밍 → SRT / ASS 파일.
+
+v1.5.0 @travel___note 스타일 자막 강조:
+- **강조** 마크업과 핵심 숫자/키워드(만원, 실화, 무료, 프라이빗, 온수풀, 오션뷰 등)를
+  ASS 노란색(&H00E6FF& · #FFE600) 하이라이트로 번인한다.
+- TTS·SRT·화면 미리보기에는 마크업을 벗긴 평문을 쓴다.
+"""
 from __future__ import annotations
 
 import math
@@ -8,10 +14,74 @@ from typing import Any
 
 from . import config
 from .overlays import subtitle_font_size
+from .script_engine import HIGHLIGHT_KEYWORDS, HIGHLIGHT_NUM_RE, strip_emphasis
+
+ASS_HIGHLIGHT_COLOR = "{\\c&H00E6FF&}"     # 노란색 #FFE600 (ASS BGR)
+ASS_WHITE_COLOR = "{\\c&HFFFFFF&}"
+_KW_RE = re.compile("|".join(sorted((re.escape(k) for k in HIGHLIGHT_KEYWORDS), key=len, reverse=True)))
+
+
+def _plen(s: str) -> int:
+    """**강조** 마크업을 뺀 표시 글자 수(공백 포함)."""
+    return len(strip_emphasis(s or ""))
 
 
 def visible_len(s: str) -> int:
-    return len(re.sub(r"\s+", "", s or ""))
+    return len(re.sub(r"\s+", "", strip_emphasis(s or "")))
+
+
+def _split_marked(text: str) -> list[tuple[str, bool]]:
+    """**...** 를 (문구, 강제강조) 구간으로 나눈다."""
+    out: list[tuple[str, bool]] = []
+    for part in re.split(r"(\*\*.+?\*\*)", str(text or "")):
+        if not part:
+            continue
+        if part.startswith("**") and part.endswith("**") and len(part) >= 4:
+            out.append((part[2:-2], True))
+        else:
+            out.append((part, False))
+    return out
+
+
+def _auto_spans(seg: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    for m in HIGHLIGHT_NUM_RE.finditer(seg):
+        spans.append((m.start(), m.end()))
+    for m in _KW_RE.finditer(seg):
+        spans.append((m.start(), m.end()))
+    return spans
+
+
+def ass_highlight(text: str) -> str:
+    """자막용 ASS 본문 — **강조** 구간과 숫자·키워드를 노란색으로 바꿔 ASS 태그를 입힌다."""
+    segs = _split_marked(text)
+    if not segs:
+        return ""
+    chars: list[str] = []
+    flags: list[bool] = []
+    for seg, forced in segs:
+        base = len(chars)
+        chars.extend(list(seg))
+        flags.extend([forced] * len(seg))
+        if not forced:
+            for a, b in _auto_spans(seg):
+                for k in range(base + a, min(base + b, len(flags))):
+                    flags[k] = True
+    runs: list[tuple[bool, str]] = []
+    cur_hi = flags[0]
+    buf = [chars[0]]
+    for ch, fl in zip(chars[1:], flags[1:]):
+        if fl == cur_hi:
+            buf.append(ch)
+        else:
+            runs.append((cur_hi, "".join(buf)))
+            cur_hi, buf = fl, [ch]
+    runs.append((cur_hi, "".join(buf)))
+    out: list[str] = []
+    for hi, txt in runs:
+        esc = _ass_escape(txt)
+        out.append(f"{ASS_HIGHLIGHT_COLOR}{esc}{ASS_WHITE_COLOR}" if hi else esc)
+    return "".join(out)
 
 
 def _split_phrases(text: str) -> list[str]:
@@ -20,37 +90,41 @@ def _split_phrases(text: str) -> list[str]:
 
 
 def split_into_chunks(text: str, max_chars: int = 15) -> list[str]:
-    """문장 하나를 한 줄 자막용 청크들로 나눈다. 쉼표·문장부호 우선, 다음은 어절 경계."""
+    """문장 하나를 한 줄 자막용 청크들로 나눈다. 쉼표·문장부호 우선, 다음은 어절 경계.
+
+    **강조** 마크업은 길이 계산에서 빼고 청크 안에 그대로 보존한다.
+    """
     text = re.sub(r"\s+", " ", (text or "").strip())
     max_chars = max(6, int(max_chars or 15))
     if not text:
         return []
-    if len(text) <= max_chars:
+    if _plen(text) <= max_chars:
         return [text]
     chunks: list[str] = []
     cur = ""
     for ph in _split_phrases(text):
         cand = ph if not cur else f"{cur} {ph}"
-        if len(cand) <= max_chars:
+        if _plen(cand) <= max_chars:
             cur = cand
             continue
         if cur:
             chunks.append(cur)
             cur = ""
-        if len(ph) <= max_chars:
+        if _plen(ph) <= max_chars:
             cur = ph
             continue
         for word in ph.split(" "):
-            while len(word) > max_chars:
+            while _plen(word) > max_chars:
                 if cur:
                     chunks.append(cur)
                     cur = ""
-                chunks.append(word[:max_chars])
-                word = word[max_chars:]
+                plain_w = strip_emphasis(word)
+                chunks.append(plain_w[:max_chars])
+                word = plain_w[max_chars:]
             if not word:
                 continue
             cand2 = word if not cur else f"{cur} {word}"
-            if len(cand2) <= max_chars:
+            if _plen(cand2) <= max_chars:
                 cur = cand2
             else:
                 if cur:
@@ -59,7 +133,7 @@ def split_into_chunks(text: str, max_chars: int = 15) -> list[str]:
     if cur:
         chunks.append(cur)
     # 너무 짧은 꼬리(2글자 이하)는 앞 청크에 합친다 (약간의 여유 허용)
-    if len(chunks) >= 2 and visible_len(chunks[-1]) <= 2 and len(chunks[-2]) + 1 + len(chunks[-1]) <= max_chars + 4:
+    if len(chunks) >= 2 and visible_len(chunks[-1]) <= 2 and _plen(chunks[-2]) + 1 + _plen(chunks[-1]) <= max_chars + 4:
         tail = chunks.pop()
         chunks[-1] = chunks[-1] + " " + tail
     # 공백만 남은 청크 제거
@@ -88,7 +162,8 @@ def allocate_cues(line_times: list[dict[str, Any]], max_chars: int = 15) -> list
                 "index": len(cues) + 1,
                 "start": round(c_start, 3),
                 "end": round(c_end, 3),
-                "text": c,
+                "text": strip_emphasis(c),
+                "ass_text": c,
                 "line": li,
                 "type": lt.get("type", "body"),
             })
@@ -121,7 +196,7 @@ def _ass_time(t: float) -> str:
 def write_srt(cues: list[dict[str, Any]], path: Path) -> Path:
     out = []
     for i, c in enumerate(cues, 1):
-        out.append(f"{i}\n{_srt_time(c['start'])} --> {_srt_time(c['end'])}\n{c['text']}\n")
+        out.append(f"{i}\n{_srt_time(c['start'])} --> {_srt_time(c['end'])}\n{strip_emphasis(c['text'])}\n")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(out), encoding="utf-8")
     return path
@@ -148,16 +223,18 @@ YCbCr Matrix: TV.709
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Box,Noto Sans CJK KR,{size},&H66000000,&H66000000,&H66000000,&H66000000,-1,0,0,0,100,100,0,0,3,16,0,2,40,40,{mv},1
-Style: Text,Noto Sans CJK KR,{size},&H00FFFFFF,&H00FFFFFF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,5,2,2,40,40,{mv},1
+Style: Text,Noto Sans CJK KR,{size},&H00FFFFFF,&H00FFFFFF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,6,2,2,40,40,{mv},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     rows = []
     for c in cues:
-        txt = _ass_escape(c["text"])
-        rows.append(f"Dialogue: 0,{_ass_time(c['start'])},{_ass_time(c['end'])},Box,,0,0,0,,{txt}")
-        rows.append(f"Dialogue: 1,{_ass_time(c['start'])},{_ass_time(c['end'])},Text,,0,0,0,,{txt}")
+        plain = _ass_escape(strip_emphasis(c["text"]))
+        marked = c.get("ass_text") or c.get("text") or ""
+        hl = ass_highlight(marked)
+        rows.append(f"Dialogue: 0,{_ass_time(c['start'])},{_ass_time(c['end'])},Box,,0,0,0,,{plain}")
+        rows.append(f"Dialogue: 1,{_ass_time(c['start'])},{_ass_time(c['end'])},Text,,0,0,0,,{hl}")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
     return path

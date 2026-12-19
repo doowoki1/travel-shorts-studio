@@ -32,12 +32,17 @@ EFFECTS: dict[str, str] = {
     "glow": "글로우/햇살 빛번짐",
 }
 
-# 100만 뷰 쇼츠 분석 반영 — 컷 리듬 프리셋 (pattern interrupt용 빠른 첫 컷)
+# 100만 뷰 쇼츠 분석 + @travel___note 벤치마킹 — 컷 리듬 프리셋 (pattern interrupt용 빠른 첫 컷)
 PACINGS: dict[str, dict[str, str]] = {
+    "travelnote_shortcut": {
+        "id": "travelnote_shortcut",
+        "label": "🔥 트래블노트 숏컷 (1.4초 빠른 컷)",
+        "desc": "1컷 1.4초 기본 + 오프닝 줌 펀치 → 본문 1.4~2.0초 빠른 컷 (대사 길이에 맞춰 자동 동기화 · 추천 기본값)",
+    },
     "viral_fast": {
         "id": "viral_fast",
         "label": "🔥 바이럴 빠른 템포",
-        "desc": "첫 2컷 1.8초 → 중간 2.3초 → 마지막 2.5초 (추천 기본값)",
+        "desc": "첫 2컷 1.8초 → 중간 2.3초 → 마지막 2.5초",
     },
     "vlog_calm": {
         "id": "vlog_calm",
@@ -50,7 +55,7 @@ PACINGS: dict[str, dict[str, str]] = {
         "desc": "사진 카드에서 정한 컷 길이(2.5~3.5초)를 그대로 사용",
     },
 }
-PACINGS_LIST: list[dict[str, str]] = [PACINGS[k] for k in ("viral_fast", "vlog_calm", "custom")]
+PACINGS_LIST: list[dict[str, str]] = [PACINGS[k] for k in ("travelnote_shortcut", "viral_fast", "vlog_calm", "custom")]
 
 # 시네마틱 색감 보정 프리셋 (ffmpeg eq · colorbalance · vignette)
 COLOR_GRADES: dict[str, dict[str, str]] = {
@@ -102,6 +107,12 @@ def base_pattern(n: int, pacing: str | None = None) -> list[float]:
         return []
     if pacing == "vlog_calm":
         return [3.0] * n
+    if pacing == "travelnote_shortcut":
+        if n == 1:
+            return [1.4]
+        if n == 2:
+            return [1.4, 1.8]
+        return [1.4] + [1.6] * (n - 2) + [1.9]
     if n == 1:
         return [2.5]
     if n == 2:
@@ -131,6 +142,28 @@ def compute_durations(n: int, audio_dur: float, pacing: str | None = None,
     if pacing == "vlog_calm":
         d = min(max(need / n, 2.8), 3.2)
         return [round(d, 3)] * n
+    if pacing == "travelnote_shortcut":
+        # v1.5.0 @travel___note 숏컷 템포: 1컷 1.4초 시그니처 + 본문 1.4~2.0초
+        if n == 1:
+            return [round(min(max(need, 1.3), 3.0), 3)]
+        durs = list(base_pattern(n, pacing))
+        lo, hi = 1.25, 3.0
+        rem = need - sum(durs)
+        for _ in range(8):
+            if abs(rem) < 0.02:
+                break
+            idxs = [i for i in range(1, n - 1)
+                    if (durs[i] < hi if rem > 0 else durs[i] > lo)]
+            if not idxs:
+                idxs = [i for i in range(n) if (durs[i] < hi if rem > 0 else durs[i] > lo)]
+            if not idxs:
+                break
+            share = rem / len(idxs)
+            for i in idxs:
+                nd = min(max(durs[i] + share, lo), hi)
+                rem -= (nd - durs[i])
+                durs[i] = nd
+        return [round(d, 3) for d in durs]
     # viral_fast
     if n == 1:
         return [round(min(max(need, config.CUT_HARD_MIN), config.CUT_HARD_MAX), 3)]
@@ -185,32 +218,34 @@ def _prepare_base_image(src: Path, dst: Path, people: bool) -> Path:
     return dst
 
 
-def _kenburns_expr(camera: str, frames: int, reverse: bool = False) -> tuple[str, str, str]:
+def _kenburns_expr(camera: str, frames: int, reverse: bool = False, punch: bool = False) -> tuple[str, str, str]:
     n = max(frames - 1, 1)
     p = f"(on/{n})"
+    # v1.5.0 첫 컷 오프닝 줌 펀치 — 시작 순간 0.14배 강하게 당겼다가 약 0.5초에 걸쳐 풀린다
+    bump = f"+0.14*exp(-on/{float(config.HOOK_PUNCH_DECAY):.1f})" if punch else ""
     center_x = "iw/2-(iw/zoom/2)"
     center_y = "ih/2-(ih/zoom/2)"
     if camera == "zoom_out":
-        z = f"1.13-0.13*{p}"
+        z = f"1.13-0.13*{p}{bump}"
         x, y = center_x, center_y
     elif camera == "pan_lr":
-        z = "1.16"
+        z = f"1.16{bump}"
         if reverse:
             x = f"(iw-iw/zoom)*(1-{p})"
         else:
             x = f"(iw-iw/zoom)*{p}"
         y = center_y
     elif camera == "drone_up":
-        z = "1.18-0.03*" + p
+        z = f"1.18-0.03*{p}{bump}"
         x = center_x
         y = f"(ih-ih/zoom)*(1-{p})"
     elif camera == "handheld_walk":
         # 미세한 손떨림(고주파 사인) + 부드러운 전진감(줌 천천히 당김) — 핸드헬드 워킹감
-        z = f"1.05+0.09*{p}"
+        z = f"1.05+0.09*{p}{bump}"
         x = f"{center_x}+12*sin(on*0.95)+5*sin(on*2.6)"
         y = f"{center_y}+10*sin(on*0.78+1.1)+4*sin(on*2.2)"
     else:  # zoom_in
-        z = f"1+0.13*{p}"
+        z = f"1+0.13*{p}{bump}"
         x, y = center_x, center_y
     return z, x, y
 
@@ -309,7 +344,8 @@ def _render_video_clip(project_dir: Path, photo: dict[str, Any], out_path: Path,
 
 
 def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, duration: float | None = None,
-                index: int = 0, log: list[str] | None = None, color_grade: str | None = None) -> dict[str, Any]:
+                index: int = 0, log: list[str] | None = None, color_grade: str | None = None,
+                punch: bool = False) -> dict[str, Any]:
     """사진 1장 → Ken Burns 무빙 클립 / 동영상 클립 → 9:16 세로 크롭·배속 클립 MP4 로 렌더링한다."""
     dur = clamp_duration(duration if duration is not None else photo.get("duration", config.SAMPLE_DURATION))
     # v1.4.0: Google Flow 결과 영상이 연결된 컷은 원본 사진 대신 그 동영상으로 9:16 세로 크롭/트리밍
@@ -337,7 +373,7 @@ def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, durati
     _prepare_base_image(src, base_png, people)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    z, x, y = _kenburns_expr(camera, frames, reverse)
+    z, x, y = _kenburns_expr(camera, frames, reverse, punch=bool(punch and index == 0))
     kb = (f"zoompan=z='{z}':x='{x}':y='{y}':d={frames}:s={config.VIDEO_W}x{config.VIDEO_H}"
           f":fps={config.FPS}")
 
@@ -415,6 +451,7 @@ def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, durati
         "people": people,
         "color_grade": grade_id,
         "provider": "free",
+        "punch": bool(punch and index == 0),
     }
 
 

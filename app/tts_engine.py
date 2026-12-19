@@ -253,10 +253,12 @@ async def generate_voice_and_subtitles(project: dict[str, Any], project_dir: Pat
     line_pcms: list[bytes] = []
     for i, ln in enumerate(lines, 1):
         mp3 = lines_dir / f"line_{i:02d}.mp3"
+        # v1.5.0: **강조** 마크업은 자막 하이라이트용이므로 TTS 에는 벗긴 평문을 읽힌다
+        speak_text = subtitles.strip_emphasis(ln["text"])
         if provider == "elevenlabs":
-            await _synth_elevenlabs_line(ln["text"], eleven_key, mp3)
+            await _synth_elevenlabs_line(speak_text, eleven_key, mp3)
         else:
-            await _synth_edge_line(ln["text"], voice, rate_pct, mp3)
+            await _synth_edge_line(speak_text, voice, rate_pct, mp3)
         raw_wav = lines_dir / f"line_{i:02d}_raw.wav"
         _decode_to_wav(mp3, raw_wav)
         use_wav = raw_wav
@@ -312,14 +314,19 @@ async def generate_voice_and_subtitles(project: dict[str, Any], project_dir: Pat
             # 프레임(1/30초) 격자에 올려 렌더링 클립 길이와 타임라인이 정확히 일치하게 한다
             return math.ceil(round(d * fps, 6)) / fps
 
+        # v1.5.0: 트래블노트 숏컷 템포 등 프리셋별 동기화 최소 길이·꼬리 여유
+        pacing = (project.get("video") or {}).get("pacing") or config.DEFAULT_PACING
+        min_cut = float(config.PACING_SYNC_MIN.get(pacing, config.SYNC_CUT_MIN))
+        tail = float(config.PACING_SYNC_TAIL.get(pacing, config.SYNC_CUT_TAIL))
+
         durs: list[float] = []
         for gi in range(n):
             idxs = groups[gi]
             if idxs:
                 a_total = sum(audio_durs[li] for li in idxs) + gap * (len(idxs) - 1)
-                d = _quantize(max(config.SYNC_CUT_MIN, lead + a_total + x + config.SYNC_CUT_TAIL))
+                d = _quantize(max(min_cut, lead + a_total + x + tail))
             else:
-                d = _quantize(config.SYNC_CUT_MIN)
+                d = _quantize(min_cut)
             durs.append(round(d, 4))
         starts: list[float] = []
         t = 0.0

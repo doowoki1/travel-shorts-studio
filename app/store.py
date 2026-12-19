@@ -81,6 +81,7 @@ def default_script_settings() -> dict[str, Any]:
         "generated_at": "",
         "hook_style": config.DEFAULT_HOOK_STYLE,
         "hook_title": "",
+        "hook_sub": "",
         "hook_title_enabled": True,
         "captions": {},
     }

@@ -39,6 +39,9 @@ CROSSFADE = 0.35               # 클립 간 크로스페이드(초)
 SYNC_CUT_MIN = 1.8             # 컷 최소 길이(초) — 컷 길이 = max(1.8, 음성 길이 + 크로스페이드 + 0.15)
 SYNC_CUT_TAIL = 0.15           # 음성이 끝난 뒤 컷이 넘어가기까지 여유(초)
 AUDIO_LEAD = 0.12              # 컷 시작 → 해당 컷 음성 시작 지연(초, 전환 페이드 여유)
+# v1.5.0 템포 프리셋별 동기화 컷 최소 길이·꼬리 여유 (트래블노트 숏컷 = 1.3~2.0초 빠른 컷)
+PACING_SYNC_MIN: dict[str, float] = {"travelnote_shortcut": 1.25}
+PACING_SYNC_TAIL: dict[str, float] = {"travelnote_shortcut": 0.05}
 
 # v1.2.0 무료 모드 전환 효과 (컷 순서대로 번갈아 적용)
 XFADE_TRANSITIONS: list[str] = ["zoomin", "smoothup", "wipeleft", "fadewhite", "circleopen", "fade"]
@@ -66,12 +69,14 @@ FLOW_CLIP_MAX_SOURCE = 12.0           # v1.4.0 Google Flow 결과 영상은 최�
 HINT_TAG_X = 44                        # 컷 포인트 태그 좌상단 x
 HINT_TAG_Y = 104                       # 우측 상단 광고 배지(y=96)와 같은 줄, 겹치지 않게 좌측 배치
 
-# 바이럴 공식 기본값 (100만 뷰 여행·호텔 릴스/틱톡 분석 반영)
-DEFAULT_PACING = "viral_fast"          # 컷 리듬 프리셋 기본값
+# 바이럴 공식 기본값 (100만 뷰 여행·호텔 릴스/틱톡 분석 + @travel___note 벤치마킹 반영)
+DEFAULT_PACING = "travelnote_shortcut"  # 컷 리듬 프리셋 기본값 (v1.5.0 · 1.4초 빠른 컷)
 DEFAULT_COLOR_GRADE = "none"           # 시네마틱 색감 기본값
 DEFAULT_HOOK_STYLE = "curiosity"       # 훅 스타일 기본값
-HOOK_TITLE_MAX = 15                    # 오프닝 훅 타이틀 최대 글자 수
-HOOK_BANNER_DURATION = 2.6             # 오프닝 훅 배너 노출 시간(0.0 ~ 2.6초)
+HOOK_TITLE_MAX = 15                    # 오프닝 훅 메인 타이틀 최대 글자 수
+HOOK_SUB_MAX = 18                      # v1.5.0 오프닝 서브 훅(알약 박스) 최대 글자 수
+HOOK_BANNER_DURATION = 2.8             # 오프닝 훅 배너 노출 시간(0.0 ~ 2.8초)
+HOOK_PUNCH_DECAY = 7.0                 # v1.5.0 첫 컷 오프닝 줌 펀치 감쇠 프레임 상수(30fps 기준 약 0.5초)
 
 # 인스타 릴스 / 틱톡 UI 세이프존 (1080×1920 기준)
 SAFE_ZONE_BOTTOM = 320                 # 하단 캡션·계정 UI가 가리는 영역(px)

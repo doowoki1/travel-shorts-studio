@@ -639,3 +639,77 @@ select.input { appearance: none; padding-right: 30px;
 .script-gen-bar { margin-bottom: 16px; }
 .script-gen-btns { display: flex; gap: 10px; flex-wrap: wrap; }
 .script-gen-btns .btn { flex: 1 1 200px; }
+
+/* ============================================================ v1.5.0 @travel___note 2단 훅 배너 미리보기 · 바이럴 톤 체크 */
+.viral-tone-box {
+  display: grid;
+  grid-template-columns: minmax(230px, 300px) 1fr;
+  gap: 14px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px dashed var(--line, #d8e0e8);
+  border-radius: 14px;
+  background: #f8fbfd;
+}
+@media (max-width: 720px) {
+  .viral-tone-box { grid-template-columns: 1fr; }
+}
+.viral-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 150px;
+  padding: 14px 10px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #6a8fb6 0%, #a9c3da 55%, #e8d3b4 100%);
+  text-align: center;
+  overflow: hidden;
+}
+.vp-main1, .vp-main2 {
+  font-weight: 900;
+  font-size: 21px;
+  line-height: 1.14;
+  letter-spacing: -0.5px;
+  color: #FFE600;
+  text-shadow:
+    -2px -2px 0 #000, 2px -2px 0 #000, -2px 2px 0 #000, 2px 2px 0 #000,
+    0 3px 0 #000, 3px 0 0 #000, -3px 0 0 #000, 0 -3px 0 #000, 0 4px 6px rgba(0,0,0,.45);
+}
+.vp-main2 { color: #ffffff; }
+.vp-pill {
+  margin-top: 7px;
+  padding: 4px 13px;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #101018;
+  font-weight: 800;
+  font-size: 13.5px;
+  line-height: 1.3;
+  box-shadow: 0 3px 6px rgba(0, 0, 0, .28);
+  max-width: 100%;
+}
+.viral-check b { font-size: 13px; display: block; margin-bottom: 6px; }
+.viral-check ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.viral-check li {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #33414e;
+}
+.viral-check li .mk {
+  flex: 0 0 18px;
+  width: 18px; height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 800;
+}
+.viral-check li.ok .mk { background: #dff5e6; color: #16803c; }
+.viral-check li.warn .mk { background: #fff0d6; color: #b26300; }
+.viral-check li.warn { color: #8a4b00; font-weight: 700; }

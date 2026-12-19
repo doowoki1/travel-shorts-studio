@@ -30,14 +30,15 @@
 
   // 서버 /api/settings 가 내려주기 전에 쓰는 기본값 (바이럴 공식 프리셋)
   const DEFAULT_HOOK_STYLES = [
-    { id: 'curiosity', label: '호기심 갭', icon: '🤫', desc: '지역·숙소명을 숨겨 끝까지 보게 만듭니다', examples: ['한국 맞나 싶은 오션뷰 숙소'] },
-    { id: 'pov', label: 'POV 시점', icon: '👀', desc: '보는 사람을 그 순간에 데려다 놓는 1인칭 시점 훅', examples: ['POV: 문 열자마자 바다가 펼쳐질 때'] },
-    { id: 'number', label: '숫자·가성비', icon: '💰', desc: '가격·숫자로 이득을 직관적으로 보여 줍니다', examples: ['1박 이 가격에 인피니티풀까지?'] },
-    { id: 'emotion', label: '공감·감성', icon: '🌊', desc: '휴식·힐링 감정을 건드려 저장과 공유를 부릅니다', examples: ['아무 생각 없이 물멍하고 싶은 날'] },
-    { id: 'twist', label: '반전·주의', icon: '⚠️', desc: "'예약 전 꼭 알아야 할 점'으로 시선을 붙잡습니다", examples: ['이 숙소 예약 전 꼭 알아야 할 점'] },
+    { id: 'curiosity', label: '호기심 갭', icon: '🤫', desc: "'한국의 삿포로'·'여기 어디게?' 같은 비유와 궁금증으로 숙소명·위치를 끝까지 숨깁니다", examples: ['한국의 삿포로 여기!', '객실마다 가족탕이..??'] },
+    { id: 'pov', label: 'POV 시점', icon: '👀', desc: "'문 열면 바로 바다'처럼 보는 사람을 그 순간에 데려다 놓는 1인칭 체감 훅", examples: ['POV: 문 열자마자 바다가 펼쳐질 때'] },
+    { id: 'number', label: '숫자·가성비', icon: '💰', desc: "'6명에 1박 10만원..??' 반전 가격 숫자로 '어디지?!' 궁금증을 만듭니다", examples: ['6명에 1박 10만원..??'] },
+    { id: 'emotion', label: '공감·감성', icon: '🌊', desc: "'아무도 몰랐으면 하는 곳' 같은 감정·공감 구어체로 저장과 공유를 부릅니다", examples: ['아무도 몰랐으면 하는 곳'] },
+    { id: 'twist', label: '반전·주의', icon: '⚠️', desc: "'이 조건 모르면 손해..!!' 반전·주의 문구로 예약 전 확인 욕구를 자극합니다", examples: ['예약 전에 꼭 보세요'] },
   ];
   const DEFAULT_PACINGS = [
-    { id: 'viral_fast', label: '🔥 바이럴 빠른 템포', desc: '첫 2컷 1.8초 → 중간 2.3초 → 마지막 2.5초 (추천 기본값)' },
+    { id: 'travelnote_shortcut', label: '🔥 트래블노트 숏컷 (1.4초 빠른 컷)', desc: '1컷 1.4초 기본 + 오프닝 줌 펀치 → 본문 1.4~2.0초 빠른 컷 (대사 길이에 맞춰 자동 동기화 · 추천 기본값)' },
+    { id: 'viral_fast', label: '🔥 바이럴 빠른 템포', desc: '첫 2컷 1.8초 → 중간 2.3초 → 마지막 2.5초' },
     { id: 'vlog_calm', label: '🌿 감성 브이로그 템포', desc: '2.8~3.2초 균일한 여유로운 컷' },
     { id: 'custom', label: '✍️ 직접 설정 (컷별 길이)', desc: '사진 카드에서 정한 컷 길이(2.5~3.5초)를 그대로 사용' },
   ];
@@ -370,7 +371,7 @@
     const v = (p && p.video) || {};
     const pacings = (state.settings && state.settings.pacings) || DEFAULT_PACINGS;
     const grades = (state.settings && state.settings.color_grades) || DEFAULT_GRADES;
-    const pacing = pacings.some((x) => x.id === v.pacing) ? v.pacing : 'viral_fast';
+    const pacing = pacings.some((x) => x.id === v.pacing) ? v.pacing : 'travelnote_shortcut';
     const grade = grades.some((x) => x.id === v.color_grade) ? v.color_grade : 'none';
     const pm = pacings.find((x) => x.id === pacing) || {};
     const gm = grades.find((x) => x.id === grade) || {};
@@ -480,7 +481,7 @@
   function photoCard(ph, idx, total) {
     const sel = ph.selected && !ph.excluded;
     const dur = Number(ph.duration) || 3.0;
-    const pacing = (state.project.video && state.project.video.pacing) || 'viral_fast';
+    const pacing = (state.project.video && state.project.video.pacing) || 'travelnote_shortcut';
     const customPacing = pacing === 'custom';
     const video = isVideoPhoto(ph);
     const scene = SCENE_TYPES.includes(ph.scene_type) ? ph.scene_type : '기타';
@@ -640,6 +641,41 @@
   }
 
   // ================================================================ STEP 4: 대본실
+  // v1.5.0 바이럴 톤 미리보기/체크 (@travel___note 궁금증 후킹형)
+  function viralToneReport(s) {
+    const p = state.project || {};
+    const raw = (s.lines || []).map((l) => String(l.text || ''));
+    const plain = raw.map((t) => t.replace(/\*\*/g, ''));
+    const bannedRe = /(있습니다|입니다|제공합니다|제공됩니다|즐길 수 있습니다|위치한|자랑합니다|추천합니다|~에 위치)/;
+    const bannedHits = plain.filter((t) => bannedRe.test(t));
+    const masks = [];
+    const a = p.analysis || {};
+    const title = String(a.title || '').replace(/\(샘플\)|샘플/g, '').trim();
+    if (title) masks.push(title);
+    const region = String(a.region || '').trim();
+    if (region && region.length >= 2) masks.push(region);
+    const leaked = masks.length ? plain.filter((t) => masks.some((m) => t.includes(m))) : [];
+    const ideal = plain.filter((t) => { const n = t.trim().length; return n >= 10 && n <= 18; }).length;
+    const okLen = plain.filter((t) => { const n = t.trim().length; return n >= 10 && n <= 24; }).length;
+    const hlRe = /\*\*[^*]+\*\*|만원|실화|무료|프라이빗|온수풀|오션뷰|인피니티|자쿠지|온천|독채|가성비/;
+    const hl = raw.filter((t) => hlRe.test(t)).length;
+    const cta = plain.length ? /(댓글|저장)/.test(plain[plain.length - 1]) : false;
+    const sub = String(s.hook_sub || '').trim();
+    const ttl = String(s.hook_title || '').trim();
+    const words = ttl.split(/\s+/).filter(Boolean);
+    let main1 = ttl, main2 = '';
+    if (words.length >= 2) {
+      let best = 1, bestDiff = Infinity;
+      for (let i = 1; i < words.length; i++) {
+        const d = Math.abs(i - words.length / 2);
+        if (d < bestDiff) { bestDiff = d; best = i; }
+      }
+      main1 = words.slice(0, best).join(' ');
+      main2 = words.slice(best).join(' ');
+    }
+    return { plain, bannedHits, leaked, ideal, okLen, hl, cta, subOk: sub.length > 0, titleOk: ttl.length > 0, sub, ttl, main1, main2 };
+  }
+
   function viewScript() {
     const p = state.project;
     const s = p.script || {};
@@ -656,7 +692,10 @@
     const hookStyle = hookStyles.some((h) => h.id === s.hook_style) ? s.hook_style : 'curiosity';
     const hookMeta = hookStyles.find((h) => h.id === hookStyle) || hookStyles[0] || {};
     const hookTitle = s.hook_title || '';
+    const hookSub = s.hook_sub || '';
     const hookEnabled = s.hook_title_enabled !== false;
+    const tone = viralToneReport(s);
+    const toneRow = (ok, txt) => `<li class="${ok ? 'ok' : 'warn'}"><span class="mk">${ok ? '✓' : '⚠'}</span>${txt}</li>`;
     const captions = s.captions || {};
     const captionTexts = (p.texts && p.texts.captions) || {};
     const platforms = [
@@ -667,7 +706,7 @@
       <div>
         <div class="stage-kicker">STEP 4 · 대본실</div>
         <h1>🎙️ 대본 · 한국어 TTS · 한 줄 자막</h1>
-        <p>훅 스타일 5종을 고르면 오프닝 타이틀·3단계 대본·CTA·플랫폼 캡션이 새로 생성됩니다. 문장은 자유롭게 고친 뒤 음성과 자막을 입혀요.</p>
+        <p>훅 스타일 5종을 고르면 2단 훅 배너 카피·바이럴 구어체 대본·댓글/저장 CTA·플랫폼 캡션이 새로 생성됩니다. 문장은 자유롭게 고친 뒤 음성과 자막을 입혀요.</p>
       </div>
     </div>
 
@@ -720,14 +759,38 @@
           <p class="hint tiny" style="margin:6px 0 0">${esc(hookMeta.desc || '')}${(hookMeta.examples && hookMeta.examples.length) ? ` · 예: “${esc(hookMeta.examples[0])}”` : ''}</p>
           <div class="hook-title-row">
             <div class="hook-title-head">
-              <label class="field-label" for="hook-title-input" style="margin:0">오프닝 타이틀 배너 <span class="hint tiny" style="display:inline">(0.0~2.6초 · 상단 세이프존 · 15자 이내)</span></label>
+              <label class="field-label" for="hook-title-input" style="margin:0">오프닝 타이틀 배너 — 메인 카피 <span class="hint tiny" style="display:inline">(0.0~2.8초 · 상단 세이프존 · 노랑/흰 굵은 2단 타이포 · 15자 이내)</span></label>
               <span id="hook-title-count" class="hook-count">${hookTitle.length}/15</span>
             </div>
-            <input id="hook-title-input" class="input" type="text" maxlength="15" value="${esc(hookTitle)}" placeholder="예) 한국 맞나 싶은 오션뷰 숙소">
+            <input id="hook-title-input" class="input" type="text" maxlength="15" value="${esc(hookTitle)}" placeholder="예) 한국 맞나 싶은 오션뷰 · 객실마다 온천이..??">
+            <div class="hook-title-head" style="margin-top:10px">
+              <label class="field-label" for="hook-sub-input" style="margin:0">서브 훅 카피 — 흰색 알약 박스 <span class="hint tiny" style="display:inline">(메인 아래 대비 알약 · 18자 이내)</span></label>
+              <span id="hook-sub-count" class="hook-count">${hookSub.length}/18</span>
+            </div>
+            <input id="hook-sub-input" class="input" type="text" maxlength="18" value="${esc(hookSub)}" placeholder="예) 1박 이 가격 실화..?? · 대중탕 갈 필요 없음!! · 여기가면 됨!!">
             <label class="check-row" style="margin-top:8px">
               <input id="hook-title-enabled" type="checkbox" ${hookEnabled ? 'checked' : ''}>
-              <span>오프닝 타이틀 배너 켜기 <span class="hint tiny" style="display:block;margin:0">끄면 최종 영상에 훅 배너가 빠집니다 (기본 켜짐)</span></span>
+              <span>오프닝 2단 훅 배너 켜기 <span class="hint tiny" style="display:block;margin:0">끄면 최종 영상에 훅 배너가 빠집니다 (기본 켜짐)</span></span>
             </label>
+          </div>
+          <div class="viral-tone-box">
+            <div class="viral-preview" title="최종 영상 오프닝 2단 훅 배너 미리보기">
+              <div class="vp-main1">${esc(tone.main1 || '오프닝 메인 카피')}</div>
+              ${tone.main2 ? `<div class="vp-main2">${esc(tone.main2)}</div>` : ''}
+              <div class="vp-pill">${esc(tone.sub || '서브 훅 카피 (예: 1박 이 가격 실화..??)')}</div>
+            </div>
+            <div class="viral-check">
+              <b>🔥 바이럴 톤 체크 <span class="hint tiny" style="display:inline;font-weight:600">@travel___note 궁금증 후킹형 기준</span></b>
+              <ul>
+                ${toneRow(tone.titleOk, `2단 훅 배너 메인 카피 ${tone.titleOk ? '설정됨' : '비어 있음'}`)}
+                ${toneRow(tone.subOk, `서브 알약 카피 ${tone.subOk ? '설정됨' : '비어 있음'}`)}
+                ${toneRow(tone.bannedHits.length === 0, `브로셔 문체(있습니다·제공합니다·위치한) ${tone.bannedHits.length ? tone.bannedHits.length + '건 발견 — 구어체로 바꿔주세요' : '0건'}`)}
+                ${toneRow(tone.leaked.length === 0, `숙소명·지역 노출 ${tone.leaked.length ? tone.leaked.length + '줄 — 끝까지 숨겨주세요' : '없음'}`)}
+                ${toneRow(tone.plain.length > 0 && tone.ideal >= Math.ceil(tone.plain.length * 0.6), `10~18자 임팩트 구어체 ${tone.ideal}/${tone.plain.length}줄 (24자 이하 ${tone.okLen}줄)`)}
+                ${toneRow(tone.hl > 0, `노란 강조 키워드·숫자 ${tone.hl}줄`)}
+                ${toneRow(tone.cta, '엔딩 댓글·저장 유도 CTA')}
+              </ul>
+            </div>
           </div>
         </div>
 
@@ -881,7 +944,7 @@
       <div>
         <div class="stage-kicker">STEP 5 · 완성본실</div>
         <h1>🎬 최종 영상 합성</h1>
-        <p>클립 연결 + TTS 음성 + BGM + 오프닝 훅 배너 + 한 줄 자막 번인 + 우측 상단 <b>광고</b> 표시 + 상단 <b>코랄 진행 바</b> + 컷 전환 <b>우쉬 효과음</b> → 1080×1920 H.264 MP4</p>
+        <p>클립 연결 + TTS 음성 + BGM + <b>2단 대비 오프닝 훅 배너</b> + <b>노란 키워드 강조</b> 한 줄 자막 번인 + 우측 상단 <b>광고</b> 표시 + 상단 <b>코랄 진행 바</b> + 컷 전환 <b>우쉬 효과음</b> → 1080×1920 H.264 MP4</p>
       </div>
     </div>
 
@@ -911,7 +974,7 @@
           </div>
           <div class="compose-options">
             <label class="opt-card"><input type="checkbox" id="opt-subs" ${state.finalOpts.burn ? 'checked' : ''}>
-              <div><b>한 줄 자막 번인</b><span>굵은 흰 글씨 + 검은 테두리 + 반투명 박스 — 하단 UI 세이프존 위(MarginV 380)에 배치</span></div></label>
+              <div><b>한 줄 자막 번인</b><span>굵은 흰 글씨 + 굵은 검정 테두리 + 반투명 박스 — 핵심 숫자·키워드(만원·실화·무료·프라이빗·온수풀·오션뷰 등)와 **강조**는 노란색(#FFE600)으로 자동 강조 · 하단 UI 세이프존 위(MarginV 380)</span></div></label>
             <label class="opt-card"><input type="checkbox" id="opt-ad" ${state.finalOpts.ad ? 'checked' : ''}>
               <div><b>우측 상단 <code>광고</code> 표시</b><span>대가성 표시 자동 삽입 — 상단 UI를 피한 안전 여백(x=W-w-44, y=96)</span></div></label>
             <label class="opt-card"><input type="checkbox" id="opt-hint" ${state.finalOpts.hint ? 'checked' : ''}>
@@ -961,7 +1024,7 @@
             <div class="stat"><div class="k">코덱</div><div class="v">${esc(String(f.video_codec || 'h264').toUpperCase())} · ${esc(String(f.audio_codec || 'aac').toUpperCase())}</div></div>
             <div class="stat"><div class="k">파일 크기</div><div class="v">${(Number(f.size || 0) / 1024 / 1024).toFixed(1)}MB</div></div>
           </div>
-          <p class="hint tiny" style="margin:-4px 0 10px">적용된 옵션 · 화면-자막 <b>${f.sync ? '1:1 동기화' : '기본 배분'}</b>${(f.transitions && f.transitions.length) ? ` · 전환 <b>${esc(f.transitions.join(' → '))}</b>` : ''} · 컷 포인트 태그 <b>${f.show_hint_tags ? 'ON' : 'OFF'}</b> · 상단 진행 바 <b>${f.show_progress ? 'ON' : 'OFF'}</b> · 전환 효과음 <b>${f.sfx_whoosh ? 'ON' : 'OFF'}</b> · 컷 리듬 <b>${esc((((state.settings && state.settings.pacings) || DEFAULT_PACINGS).find((x) => x.id === f.pacing) || {}).label || f.pacing || '-')}</b> · 색감 <b>${esc((((state.settings && state.settings.color_grades) || DEFAULT_GRADES).find((x) => x.id === f.color_grade) || {}).label || f.color_grade || '-')}</b> · 오프닝 훅 배너 <b>${f.hook_banner ? 'ON' : 'OFF'}${f.hook_title ? ' (' + esc(f.hook_title) + ')' : ''}</b> · BGM <b>${esc(f.bgm_kind && f.bgm_kind !== 'none' ? (bgmPresets.find((x) => x.id === f.bgm_kind) || {}).label || f.bgm_kind : '없음')}</b>${f.bgm_kind && f.bgm_kind !== 'none' ? ' · ' + Number(f.bgm_volume_db || -18) + 'dB' : ''}</p>
+          <p class="hint tiny" style="margin:-4px 0 10px">적용된 옵션 · 화면-자막 <b>${f.sync ? '1:1 동기화' : '기본 배분'}</b>${(f.transitions && f.transitions.length) ? ` · 전환 <b>${esc(f.transitions.join(' → '))}</b>` : ''} · 컷 포인트 태그 <b>${f.show_hint_tags ? 'ON' : 'OFF'}</b> · 상단 진행 바 <b>${f.show_progress ? 'ON' : 'OFF'}</b> · 전환 효과음 <b>${f.sfx_whoosh ? 'ON' : 'OFF'}</b> · 컷 리듬 <b>${esc((((state.settings && state.settings.pacings) || DEFAULT_PACINGS).find((x) => x.id === f.pacing) || {}).label || f.pacing || '-')}</b> · 색감 <b>${esc((((state.settings && state.settings.color_grades) || DEFAULT_GRADES).find((x) => x.id === f.color_grade) || {}).label || f.color_grade || '-')}</b> · 오프닝 2단 훅 배너 <b>${f.hook_banner ? 'ON' : 'OFF'}${f.hook_title ? ' (' + esc(f.hook_title) + (f.hook_sub ? ' / ' + esc(f.hook_sub) : '') + ')' : ''}</b> · BGM <b>${esc(f.bgm_kind && f.bgm_kind !== 'none' ? (bgmPresets.find((x) => x.id === f.bgm_kind) || {}).label || f.bgm_kind : '없음')}</b>${f.bgm_kind && f.bgm_kind !== 'none' ? ' · ' + Number(f.bgm_volume_db || -18) + 'dB' : ''}</p>
           <div class="btn-row">
             <a class="btn primary big" href="${p.urls.download_final}" download>⬇ MP4 다운로드</a>
             <button class="btn" data-action="copy-script">📋 대본 복사</button>
@@ -1443,6 +1506,7 @@
           hashtags: parseHashtags(($('#hashtags-input') && $('#hashtags-input').value) ?? (sc.hashtags || []).join(' ')),
           tts: { voice: t.voice, rate: t.rate, remove_silence: t.remove_silence, max_chars: t.max_chars, provider: t.provider },
           hook_title: sc.hook_title || '',
+          hook_sub: sc.hook_sub || '',
           hook_title_enabled: sc.hook_title_enabled !== false,
           hook_style: sc.hook_style || 'curiosity',
         },
@@ -1503,7 +1567,7 @@
         const r = await api(`/api/projects/${p.id}/script/generate`, { method: 'POST', json: { provider, hook_style: style } });
         updateProject(r.project);
         const meta = (((state.settings && state.settings.hook_styles) || DEFAULT_HOOK_STYLES).find((h) => h.id === style) || {});
-        toast(`🔥 ${meta.label || style} 훅으로 새로 만들었어요 · 타이틀: “${r.project.script.hook_title}”`, 'success', 5200);
+        toast(`🔥 ${meta.label || style} 훅으로 새로 만들었어요 · “${r.project.script.hook_title}” / “${r.project.script.hook_sub || ''}”`, 'success', 5200);
       } catch (e) { toast(e.message, 'error', 6000); }
     });
     render();
@@ -1861,6 +1925,11 @@
       await saveScriptNow(true);
       return;
     }
+    if (el.id === 'hook-sub-input') {
+      state.project.script.hook_sub = el.value.slice(0, 18);
+      await saveScriptNow(true);
+      return;
+    }
     if (el.id === 'project-title') {
       const title = el.value.trim() || '새 여행 쇼츠';
       try {
@@ -2013,6 +2082,15 @@
         state.project.script.hook_title = el.value.slice(0, 15);
         const cnt = $('#hook-title-count');
         if (cnt) cnt.textContent = `${el.value.slice(0, 15).length}/15`;
+        scheduleScriptSave();
+      }
+      return;
+    }
+    if (el.id === 'hook-sub-input') {
+      if (state.project) {
+        state.project.script.hook_sub = el.value.slice(0, 18);
+        const cnt = $('#hook-sub-count');
+        if (cnt) cnt.textContent = `${el.value.slice(0, 18).length}/18`;
         scheduleScriptSave();
       }
       return;

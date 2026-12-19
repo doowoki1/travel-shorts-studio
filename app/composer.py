@@ -85,9 +85,11 @@ def compose_final(project: dict[str, Any], project_dir: Path, *, burn_subtitles:
 
     script = project.get("script") or {}
     hook_text = str(script.get("hook_title") or "").strip()[:config.HOOK_TITLE_MAX]
+    hook_sub = str(script.get("hook_sub") or "").strip()[:config.HOOK_SUB_MAX]
     hook_style = (script.get("hook_style")
                   if script.get("hook_style") in overlays.HOOK_BANNER_STYLES else config.DEFAULT_HOOK_STYLE)
     hook_enabled = bool(script.get("hook_title_enabled", True)) and bool(hook_text)
+    punch_first = (pacing == "travelnote_shortcut")
 
     existing_clips = {c.get("photo_id"): c for c in (video_info.get("clips") or []) if c.get("file")}
 
@@ -127,7 +129,8 @@ def compose_final(project: dict[str, Any], project_dir: Path, *, burn_subtitles:
         else:
             out = project_dir / "clips" / f"clip_{i + 1:02d}.mp4"
             c = video_engine.render_clip(project_dir, ph, out, duration=plan_durs[i], index=i,
-                                         log=render_log, color_grade=color_grade)
+                                         log=render_log, color_grade=color_grade,
+                                         punch=(punch_first and i == 0))
             clip_files.append(out)
             paid_flags.append(False)
             actual_durs.append(float(c.get("duration") or plan_durs[i]))
@@ -185,7 +188,7 @@ def compose_final(project: dict[str, Any], project_dir: Path, *, burn_subtitles:
     banner_info: dict[str, Any] | None = None
     if hook_enabled:
         try:
-            banner_info = overlays.ensure_hook_banner(project_dir, hook_text, hook_style)
+            banner_info = overlays.ensure_hook_banner(project_dir, hook_text, hook_style, sub_text=hook_sub)
         except Exception as exc:  # noqa: BLE001
             render_log.append(f"hook banner failed: {exc}")
             banner_info = None
@@ -414,6 +417,7 @@ def compose_final(project: dict[str, Any], project_dir: Path, *, burn_subtitles:
         "show_hint_tags": use_tags,
         "hook_banner": bool(banner_info is not None),
         "hook_title": banner_info.get("text") if banner_info else "",
+        "hook_sub": banner_info.get("sub_text") if banner_info else "",
         "hook_style": hook_style if banner_info else "",
         "bgm_kind": bgm_kind if bgm_path is not None else "none",
         "bgm_volume_db": bgm_volume_db if bgm_path is not None else None,

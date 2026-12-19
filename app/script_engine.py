@@ -1,11 +1,14 @@
-"""4단계 대본실 — 백코치 3단계 공식(호기심 훅 → 소구점 → 저장·댓글 CTA) 대본 생성.
+"""4단계 대본실 — @travel___note 벤치마킹 '바이럴 궁금증 후킹형' 대본 생성 (v1.5.0).
 
 무료 기본 엔진은 템플릿 규칙 기반, OpenAI/Gemini API 키가 있으면 LLM 으로 전환한다.
 
-100만 뷰 바이럴 공식 반영:
+@travel___note 고조회수 숙소 릴스 벤치마킹:
+- "숙소 소개문" 폐기 → 비유·반전 가격('6명에 1박 10만원..??')·단정('여기가면 됨!!')·체감 구어체
+- 2단 대비 훅 배너: hook_title(15자 이내 메인) + hook_sub(18자 이내 서브 알약 박스)
+- 숙소명·정확한 위치는 끝까지 숨김 (댓글 '숙소' 유도 → 궁금증 유지)
+- 1컷당 10~18자 임팩트 구어체 + 핵심 숫자/키워드 **강조** 마크업(노란색 자막 하이라이트)
+- 엔딩은 댓글·저장 유도 CTA 프리셋
 - 5가지 바이럴 훅 스타일 프리셋(호기심 갭 · POV 시점 · 숫자·가성비 · 공감·감성 · 반전·주의)
-- 선택한 훅 스타일에 맞춰 오프닝 타이틀(15자 이내) · 3단계 대본 · 댓글/저장 CTA 생성
-- 플랫폼별 업로드 캡션(인스타그램 릴스 / 틱톡 / 유튜브 쇼츠) + 핵심 해시태그 6~8개 생성
 """
 from __future__ import annotations
 
@@ -34,39 +37,126 @@ HOOK_STYLES: list[dict[str, Any]] = [
         "id": "curiosity",
         "label": "호기심 갭",
         "icon": "🤫",
-        "desc": "지역·숙소명을 숨겨 끝까지 보게 만듭니다 (호기심 갭 = 조회수 상승폭 큼)",
-        "examples": ["한국 맞나 싶은 오션뷰 숙소", "여기 어디인지 아직 모른다면"],
+        "desc": "'한국의 삿포로'·'여기 어디게?' 같은 비유와 궁금증으로 숙소명·위치를 끝까지 숨깁니다",
+        "examples": ["한국의 삿포로 여기!", "객실마다 가족탕이..??"],
     },
     {
         "id": "pov",
         "label": "POV 시점",
         "icon": "👀",
-        "desc": "보는 사람을 그 순간에 데려다 놓는 1인칭 시점 훅",
+        "desc": "'문 열면 바로 바다'처럼 보는 사람을 그 순간에 데려다 놓는 1인칭 체감 훅",
         "examples": ["POV: 문 열자마자 바다가 펼쳐질 때"],
     },
     {
         "id": "number",
         "label": "숫자·가성비",
         "icon": "💰",
-        "desc": "가격·숫자로 이득을 직관적으로 보여 줍니다",
-        "examples": ["1박 이 가격에 인피니티풀까지?"],
+        "desc": "'6명에 1박 10만원..??' 반전 가격 숫자로 '어디지?!' 궁금증을 만듭니다",
+        "examples": ["6명에 1박 10만원..??", "서울 숲캉스 숙소가 1박에 5만원..??"],
     },
     {
         "id": "emotion",
         "label": "공감·감성",
         "icon": "🌊",
-        "desc": "휴식·힐링 감정을 건드려 저장과 공유를 부릅니다",
-        "examples": ["아무 생각 없이 물멍하고 싶은 날"],
+        "desc": "'아무도 몰랐으면 하는 곳' 같은 감정·공감 구어체로 저장과 공유를 부릅니다",
+        "examples": ["아무도 몰랐으면 하는 곳"],
     },
     {
         "id": "twist",
         "label": "반전·주의",
         "icon": "⚠️",
-        "desc": "'예약 전 꼭 알아야 할 점'으로 시선을 붙잡습니다",
-        "examples": ["이 숙소 예약 전 꼭 알아야 할 점"],
+        "desc": "'이 조건 모르면 손해..!!' 반전·주의 문구로 예약 전 확인 욕구를 자극합니다",
+        "examples": ["예약 전에 꼭 보세요", "이 조건 모르면 손해..!!"],
     },
 ]
 HOOK_STYLE_IDS: list[str] = [h["id"] for h in HOOK_STYLES]
+
+# v1.5.0 엔딩 댓글·저장 유도 CTA 프리셋 (숙소명·위치는 끝까지 숨김)
+ENDING_CTAS: list[dict[str, str]] = [
+    {"id": "comment", "label": "💬 댓글 유도", "text": "어디인지 궁금하면 댓글에 '숙소' 남겨주세요"},
+    {"id": "save", "label": "📌 저장 유도", "text": "저장해두고 다음 여행 때 바로 가기"},
+    {"id": "both", "label": "💬📌 댓글+저장", "text": "댓글에 '숙소' 남기고 저장해두고 주말에 바로 가기"},
+]
+CTA_IDS: list[str] = [c["id"] for c in ENDING_CTAS]
+
+# 자막 노란색 강조 대상 키워드 / 숫자 패턴 (subtitles.py 와 동일 규칙 공유)
+HIGHLIGHT_KEYWORDS: list[str] = [
+    "인피니티풀", "인피니티", "온수풀", "오션뷰", "프라이빗", "자쿠지", "가족탕", "온천", "독채", "조식",
+    "수영장", "바베큐", "테라스", "루프탑", "노을", "실화", "무료", "반값", "역대급", "숨은", "한정", "미쳤다", "대박",
+]
+HIGHLIGHT_NUM_RE = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:만|천)?\s*원(?:대)?"
+    r"|\d+\s*(?:명|박|시간|분|초|평|개|가지|층)"
+    r"|\d+\s*%"
+    r"|1박"
+)
+
+
+def emphasize(text: str) -> str:
+    """숫자·강조 키워드를 **...** 로 감싼다 (ASS 노란색 하이라이트용 · TTS 는 마크업을 벗겨 읽는다)."""
+    s = str(text or "")
+    if not s or "**" in s:
+        return s
+    spans: list[tuple[int, int]] = []
+    for m in HIGHLIGHT_NUM_RE.finditer(s):
+        spans.append((m.start(), m.end()))
+    for kw in HIGHLIGHT_KEYWORDS:
+        start = 0
+        while True:
+            idx = s.find(kw, start)
+            if idx < 0:
+                break
+            spans.append((idx, idx + len(kw)))
+            start = idx + len(kw)
+    if not spans:
+        return s
+    # 겹치는 구간은 더 긴 구간 우선으로 병합
+    spans.sort(key=lambda x: (x[0], -(x[1] - x[0])))
+    merged: list[tuple[int, int]] = []
+    for a, b in spans:
+        if merged and a < merged[-1][1]:
+            if b > merged[-1][1]:
+                merged[-1] = (merged[-1][0], b)
+            continue
+        merged.append((a, b))
+    out: list[str] = []
+    pos = 0
+    for a, b in merged:
+        out.append(s[pos:a])
+        out.append(f"**{s[a:b]}**")
+        pos = b
+    out.append(s[pos:])
+    return "".join(out)
+
+
+def strip_emphasis(text: str) -> str:
+    return str(text or "").replace("**", "")
+
+
+def cta_text(cta_id: str | None = None) -> str:
+    for c in ENDING_CTAS:
+        if c["id"] == cta_id:
+            return c["text"]
+    return ENDING_CTAS[0]["text"]
+
+
+def fit_hook_sub(text: str, limit: int = config.HOOK_SUB_MAX) -> str:
+    """오프닝 서브 훅(알약 박스)을 18자 이내로 다듬는다(단어 경계 우선 · 중간 단어가 잘리면 그 단어는 뺴다)."""
+    text = re.sub(r"\s+", " ", (text or "").strip())
+    if len(text) <= limit:
+        return text
+    words = text.split(" ")
+    kept: list[str] = []
+    for w in words:
+        cand = w if not kept else f"{' '.join(kept)} {w}"
+        if len(cand) <= limit:
+            kept.append(w)
+        else:
+            break
+    out = " ".join(kept)
+    if out and len(out) < len(text) and not out.rstrip().endswith(("!", "?", ".", "~")) and len(kept) > 1:
+        out = " ".join(kept[:-1])
+    return (out or text[:limit]).strip(" ,·-")
 
 
 def hook_style_meta(style: str | None) -> dict[str, Any]:
@@ -156,7 +246,7 @@ def fit_hook_title(text: str, limit: int = config.HOOK_TITLE_MAX) -> str:
 
 
 def build_hook_title(f: dict[str, Any], style: str | None = None) -> str:
-    """기숙소 특징 + 훅 스타일로 15자 이내 오프닝 타이틀을 자동 생성한다."""
+    """@travel___note 스타일 메인 훅 타이틀(15자 이내) — 비유·반전·단정으로 궁금증 유발."""
     style = style if style in HOOK_STYLE_IDS else config.DEFAULT_HOOK_STYLE
     ocean, pool, infinity = f["ocean"], f["pool"], f["infinity"]
     jacuzzi, price = f["jacuzzi"], f["price"]
@@ -175,18 +265,18 @@ def build_hook_title(f: dict[str, Any], style: str | None = None) -> str:
         if price and infinity:
             cand = [f"1박 {price}에 인피니티풀?"]
         elif price and ocean:
-            cand = [f"1박 {price}에 오션뷰까지?"]
+            cand = [f"1박 {price}에 오션뷰..??"]
         elif price:
-            cand = [f"1박 {price}, 말이 돼요?", "1박 이 가격에 이 퀄리티?"]
+            cand = [f"1박 {price} 숙소", "1박 이 가격 실화..??"]
         elif infinity:
             cand = ["1박 이 가격에 인피니티풀?"]
         elif ocean:
-            cand = ["1박 이 가격에 오션뷰까지?"]
+            cand = ["1박 이 가격에 오션뷰..??"]
         else:
-            cand = ["이 가격에 이 정도 퀄리티?"]
+            cand = ["이 가격에 이 퀄리티..??"]
     elif style == "emotion":
         if ocean:
-            cand = ["아무 생각 없이 물멍하는 곳"]
+            cand = ["아무 생각 없이 물멍", "아무도 몰랐으면 하는 곳"]
         elif pool:
             cand = ["물에 푹 빠지고 싶은 날"]
         elif jacuzzi:
@@ -195,23 +285,55 @@ def build_hook_title(f: dict[str, Any], style: str | None = None) -> str:
             cand = ["아무것도 안 하고 싶은 날"]
     elif style == "twist":
         if price:
-            cand = ["예약 전 꼭 알아야 할 점", "이 조건 모르면 손해"]
+            cand = ["예약 전에 꼭 보세요", "이 조건 모르면 손해..!!"]
         else:
-            cand = ["예약 전 꼭 알아야 할 점", "예약 전 꼭 확인하세요"]
+            cand = ["예약 전에 꼭 보세요", "알고 가야 안 손해..!!"]
     else:  # curiosity
         if ocean and infinity:
-            cand = ["한국 맞나 싶은 오션뷰 숙소"]
+            cand = ["한국 맞나 싶은 오션뷰", "눈앞에 인피니티풀 숙소"]
         elif ocean:
-            cand = ["한국 맞나 싶은 오션뷰 숙소", "여기 어디인지 아직 모른다면"]
+            cand = ["바다 통째로 보이는 숙소", "한국 맞나 싶은 오션뷰"]
+        elif infinity:
+            cand = ["눈앞에 인피니티풀 숙소"]
+        elif jacuzzi:
+            cand = ["객실마다 온천이..??", "프라이빗 온천 숙소"]
         elif pool:
-            cand = ["여기 어디인지 아직 모른다면", "아직 안 유명한 숨은 숙소"]
+            cand = ["아무도 모르는 숨은 숙소", "산속 세모난 숙소"]
         else:
-            cand = ["여기 어디인지 아직 모른다면", "아직 안 유명한 숨은 숙소"]
+            cand = ["여기 어디인지 맞혀봐", "아무도 모르는 숨은 숙소"]
     for c in cand:
         out = fit_hook_title(c)
         if out:
             return out
-    return "여기 어디인지 아직 모른다면"
+    return "여기 어디인지 맞혀봐"
+
+
+def build_hook_sub(f: dict[str, Any], style: str | None = None) -> str:
+    """2단 훅 배너의 서브 카피(알약 박스, 18자 이내) — 반전 가격·단정·공감 문구."""
+    style = style if style in HOOK_STYLE_IDS else config.DEFAULT_HOOK_STYLE
+    price = f.get("price") or ""
+    if style == "number":
+        cand = [f"1박 {price} 실화..??" if price else "1박 이 가격 실화..??"]
+    elif style == "pov":
+        cand = ["문 열면 바로 바다..!!" if (f.get("ocean") or f.get("pool")) else "여기 가면 됨!!"]
+    elif style == "emotion":
+        cand = ["아무도 몰랐으면 하는 곳"]
+    elif style == "twist":
+        cand = ["이 조건 모르면 손해..!!"]
+    else:
+        if price:
+            cand = [f"1박 {price} 실화..??", "여기가면 됨!!"]
+        elif f.get("jacuzzi"):
+            cand = ["대중탕 갈 필요 없음!!", "여기가면 됨!!"]
+        elif f.get("ocean") or f.get("pool"):
+            cand = ["이 가격 실화..??", "여기가면 됨!!"]
+        else:
+            cand = ["여기 어디인지 궁금..??", "아무도 몰랐으면 하는 곳"]
+    for c in cand:
+        out = fit_hook_sub(c)
+        if out:
+            return out
+    return "이 가격 실화..??"
 
 
 def _pad_hashtags(tags: list[str], f: dict[str, Any] | None = None) -> list[str]:
@@ -228,8 +350,6 @@ def _pad_hashtags(tags: list[str], f: dict[str, Any] | None = None) -> list[str]
             seen.add(t)
             out.append(t)
     pads = ["#여행쇼츠", "#숙소추천", "#국내여행", "#힐링여행", "#커플여행", "#여행스타그램", "#가성비숙소", "#가족여행"]
-    if f and f.get("region"):
-        pads = [f"#{f['region']}여행", f"#{f['region']}숙소"] + pads
     for p in pads:
         if len(out) >= 6:
             break
@@ -240,45 +360,46 @@ def _pad_hashtags(tags: list[str], f: dict[str, Any] | None = None) -> list[str]
 
 
 def _build_hashtags(f: dict[str, Any]) -> list[str]:
+    # v1.5.0: 정확한 위치가 드러나는 지역명 해시태그는 쓰지 않는다 (궁금증 유지)
     tags: list[str] = ["#여행쇼츠", "#숙소추천"]
-    if f["region"]:
-        tags += [f"#{f['region']}여행", f"#{f['region']}숙소"]
     if f["pool"]:
         tags.append("#풀빌라추천" if "풀빌라" in f["accom_type"] else "#수영장숙소")
+    if f["infinity"]:
+        tags.append("#인피니티풀")
     if f["ocean"]:
         tags.append("#오션뷰숙소")
     if f["jacuzzi"]:
-        tags.append("#자쿠지")
+        tags.append("#자쿠지" if not f.get("private") else "#프라이빗온천")
     if f["breakfast"]:
         tags.append("#조식포함")
-    tags += ["#국내여행", "#힐링여행", "#커플여행", "#가성비숙소"]
+    tags += ["#국내여행", "#힐링여행", "#커플여행", "#가성비숙소", "#숨은숙소"]
     return _pad_hashtags(tags, f)
 
 
 def build_captions(f: dict[str, Any], hook_title: str, hashtags: list[str],
-                   style: str | None = None) -> dict[str, dict[str, Any]]:
-    """플랫폼별 업로드 캡션 + 핵심 해시태그 6~8개."""
-    region, acom = f["region"], f["accom_type"]
-    place = f"{region} {acom}".strip() if region else acom
-    title = hook_title or build_hook_title(f, style)
-    core = _pad_hashtags(list(hashtags or []) or _build_hashtags(f), f)
-    comment_cta = (f"댓글에 '{region}' 남겨주시면 정답 알려드려요!" if region else "댓글 남겨주시면 정답 알려드려요!")
+                   style: str | None = None, hook_sub: str = "") -> dict[str, dict[str, Any]]:
+    """플랫폼별 업로드 캡션 — 궁금증 유지 + 댓글 '숙소' 유도 (숙소명·위치 미노출)."""
     style = style if style in HOOK_STYLE_IDS else config.DEFAULT_HOOK_STYLE
+    title = hook_title or build_hook_title(f, style)
+    sub = hook_sub or build_hook_sub(f, style)
+    core = _pad_hashtags(list(hashtags or []) or _build_hashtags(f), f)
+    comment_cta = "어디인지 궁금하면 댓글에 '숙소' 남겨주세요!"
+    save_cta = "저장해두고 다음 여행 때 바로 가기 📌"
     if style == "twist":
-        lead = f"{title}\n\n{place} 예약 전에 꼭 확인해야 할 포인트를 짚어봤어요 ⚠️"
+        lead = f"{title} {sub}\n\n예약 전에 꼭 확인해야 할 포인트, 끝까지 봐주세요 ⚠️"
     elif style == "number":
-        lead = f"{title}\n\n{place}, 가격 대비 만족도로 따지면 꽤 괜찮아요 💰"
+        lead = f"{title} {sub}\n\n이 가격에 이 구성이면, 안 가보면 손해예요 💰"
     elif style == "emotion":
-        lead = f"{title}\n\n{place}에서 아무 생각 없이 보낸 하루 🌊"
+        lead = f"{title} {sub}\n\n아무도 몰랐으면 하는 숙소를 찾았어요 🌊"
     elif style == "pov":
-        lead = f"{title}\n\n{place}에서의 순간을 그대로 담아봤어요 👀"
+        lead = f"{title} {sub}\n\n문 열자마자 이 장면, 저장각이에요 👀"
     else:
-        lead = f"{title}\n\n{place}에서의 하루를 담았어요 🌊"
-    ig_caption = f"{lead}\n{comment_cta}\n저장해두고 다음 여행 리스트에 넣어두세요 📌"
+        lead = f"{title} {sub}\n\n끝까지 보면 어디인지 더 궁금해져요 👀"
+    ig_caption = f"{lead}\n{comment_cta}\n{save_cta}"
     ig_tags = _pad_hashtags(core + ["#릴스", "#여행릴스"], f)[:8]
-    tt_caption = f"{title} 👀 {place} 저장각! {comment_cta}"
+    tt_caption = f"{title} {sub} 👀 {comment_cta}"
     tt_tags = _pad_hashtags(core[:6] + ["#틱톡추천", "#여행추천"], f)[:8]
-    yt_caption = f"{title} | {place} 여행 숏츠"
+    yt_caption = f"{title} | {sub} #Shorts"
     yt_tags = _pad_hashtags(core[:6] + ["#Shorts"], f)[:8]
     return {
         "instagram": {"label": "인스타그램 릴스", "caption": ig_caption, "hashtags": ig_tags},
@@ -317,7 +438,7 @@ def parse_memo_clauses(memo: str | None) -> list[str]:
     text = re.sub(r"\s+", " ", str(memo or "").strip())
     if not text:
         return []
-    parts = re.split(r"(?:[\n\r]+|[·•/;|]|(?<=[.!?])\s+|,\s*|\s+-\s+)", text)
+    parts = re.split(r"(?:[\n\r]+|[•/;|]|\s[·•]\s|(?<=[.!?])\s+|,\s*|\s+-\s+)", text)
     out: list[str] = []
     seen: set[str] = set()
     for p in parts:
@@ -345,84 +466,176 @@ def cut_phrase(cut: dict[str, Any] | None) -> str:
     return ""
 
 
+def _compact_clause(clause: str, limit: int = 12, region: str = "") -> str:
+    """숙소 특징 메모 문구를 10~18자 임팩트 구어체에 넣도록 압축한다(핵심 명사는 유지)."""
+    c = re.sub(r"\s+", " ", str(clause or "").strip(" -·•.,!?~"))
+    if not c:
+        return ""
+    if region and c.startswith(region + " "):
+        c = c[len(region) + 1:].strip()
+    for a, b in (("정면으로 보이는", "정면"), ("정면으로", "정면"), ("구조에 ", ""), (" 구조에", ""),
+                 ("진짜 ", ""), ("완전 ", ""), ("매우 ", ""), ("아주 ", "")):
+        c = c.replace(a, b)
+    c = re.sub(r"\s+", " ", c).strip()
+    if len(c) > limit:
+        words = c.split(" ")
+        kept: list[str] = []
+        for w in reversed(words):
+            cand = (w + " " + " ".join(kept)).strip()
+            if len(cand) <= limit:
+                kept.insert(0, w)
+            else:
+                break
+        c = " ".join(kept) if kept else c[:limit].strip()
+    return c
+
+
 def _hook_line_for_cut(f: dict[str, Any], style: str, cut: dict[str, Any] | None) -> str:
-    """1번 컷 화면에 맞는 훅 한 줄(픽스텔릿의 고정 '오션뷰' 문구를 쓰지 않는다)."""
-    s = cut_phrase(cut)
+    """1번 컷 화면에 맞는 10~18자 임팩트 훅 한 줄 (브로셔 문체 금지)."""
+    s = _compact_clause(cut_phrase(cut), 5) if cut_phrase(cut) else ""
     price = f.get("price") or ""
     if style == "pov":
         if s:
-            return f"POV: 눈앞에 {s}{josa(s, '이', '가')} 펼쳐질 때."
-        return "POV: 아무도 모르는 숙소에서 하루를 보낼 때."
+            return emphasize(f"POV: 눈뜨니 {s}")
+        return emphasize("POV: 아무도 모르는 숙소")
     if style == "number":
-        if price and s:
-            return f"1박 {price}에 {s}까지 가능하다고?"
         if price:
-            return f"1박 {price}에 이 정도라니, 말이 되요?"
+            return emphasize(f"1박 {price}.. 실화?")
         if s:
-            return f"이 가격에 {s}{josa(s, '이라니', '라니')}, 말이 되요?"
-        return "이 가격에 이 정도 퀄리티, 흔하지 않아요."
+            return emphasize(f"{s} 이 가격?")
+        return emphasize("이 가격에 이 퀄리티..!!")
     if style == "emotion":
         if s:
-            return f"{s}에서 아무 생각 없이 쉬고 싶은 날."
-        return "아무것도 안 하고 싶은 날, 딱 맞는 숙소예요."
+            return emphasize(f"{s}에서 물멍")
+        return emphasize("아무것도 안 하고 싶은 날")
     if style == "twist":
-        return "잠깐! 이 숙소 예약 전에 꼭 알아야 할 점이 있어요."
-    # curiosity
+        return emphasize("잠깐! 예약 전에 꼭 봐")
+    # curiosity (기본)
     if s:
-        return f"여기 어디인지 맞혀보세요. {s}부터 보여드릴게요."
-    return "여기 어디인지 맞혀보세요. 아직 아무도 안 알려준 숨은 숙소예요."
+        return emphasize(f"어디게? {s}")
+    return emphasize("여기 어디게? 숨은 숙소")
+
+
+def _clause_line(c: str, idx: int) -> str:
+    """압축된 특징 메모 문구 하나를 10~18자 구어체 리액션 한 줄로 만든다(문구는 그대로 유지)."""
+    c = _compact_clause(c, 8)
+    if not c:
+        return ""
+    if any(k in c for k in ("실화", "된다고", "미쳤", "어디게")):
+        return emphasize(c)
+    if "포함" in c:
+        return emphasize(f"{c}.. 실화?" if len(c) <= 5 else f"{c}..!!")
+    if "만원" in c or "원대" in c or re.search(r"\d\s*원", c):
+        return emphasize(f"{c}.. 실화?" if len(c) <= 5 else f"{c}..!!")
+    if "추천" in c:
+        return emphasize(f"{c}.. 저장각" if len(c) <= 7 else f"{c}..!!")
+    if "시간" in c and "KTX" in c.upper():
+        return emphasize(f"{c}이면 갈 만함")
+    if len(c) <= 5:
+        return emphasize(f"{c}.. 실화?")
+    return emphasize(f"{c}..!!")
+
+
+def _clause_line_multi(clauses: list[str], idx: int) -> str:
+    """컷 하나에 메모 문구가 여러 개면 18자 안으로 합쳐 한 줄로 만든다(컷 길이 유지)."""
+    cs = [c for c in (_compact_clause(x, 8) for x in clauses) if c]
+    if not cs:
+        return ""
+    if len(cs) == 1:
+        return _clause_line(cs[0], idx)
+    joined = ", ".join(cs[:2])
+    if len(joined) > 15:
+        short = [_compact_clause(x, 7) for x in clauses]
+        joined = ", ".join(c for c in short if c)
+        if len(joined) > 18:
+            joined = joined[:18].rsplit(" ", 1)[0] if " " in joined[:18] else joined[:18]
+    return emphasize(f"{joined}..!!")
+
+
+def _group_clauses(clauses: list[str], m: int) -> list[list[str]]:
+    """메모 문구를 컷 수(m)에 맞춰 순서대로 배분. 문구가 더 많으면 가운데를 2개씩 묶는다."""
+    if m <= 0:
+        return []
+    if not clauses:
+        return [[] for _ in range(m)]
+    if len(clauses) <= m:
+        alloc: list[list[str]] = [[] for _ in range(m)]
+        for j, c in enumerate(clauses):
+            gi = j if len(clauses) == m else min(j * m // len(clauses), m - 1)
+            alloc[gi].append(c)
+        return alloc
+    alloc = [[] for _ in range(m)]
+    if m >= 3:
+        alloc[0] = [clauses[0]]
+        alloc[-1] = [clauses[-1]]
+        middle, slots = clauses[1:-1], m - 2
+    else:
+        middle, slots = clauses, m
+    base, rem = divmod(len(middle), slots)
+    pos = 0
+    for s in range(slots):
+        k = base + (1 if s < rem else 0)
+        if k > 0:
+            gi = s + 1 if m >= 3 else s
+            alloc[gi] = middle[pos:pos + k]
+            pos += k
+    return alloc
 
 
 def _body_line_for_cut(cut: dict[str, Any], clauses: list[str], idx: int) -> str:
-    """가운데 컷 하나당 본문 한 줄 — 그 컷의 화면 설명 + 배정된 숙소 특징 메모 문구."""
-    s = cut_phrase(cut)
-    memo = ", ".join(c for c in clauses if c)
-    if memo and s:
-        if s in memo or memo in s:
-            return f"여기 {memo}."
-        if idx % 2 == 1:
-            return f"여기 {s}, {memo}."
-        return f"{memo}! 여기 {s}{josa(s, '이에요', '예요')}."
-    if memo:
-        return f"여기 {memo}."
+    """가운데 컷 하나당 본문 한 줄 — 그 컷의 화면 설명 + 배정된 숙소 특징 메모 문구(구어체)."""
+    s = _compact_clause(cut_phrase(cut), 6) if cut_phrase(cut) else ""
+    cs = [c for c in (_compact_clause(x, 8) for x in clauses) if c]
+    if cs:
+        return _clause_line_multi(cs, idx)
     if s:
         if idx % 3 == 0:
-            return f"여기 {s}, 그대로 담아봤어요."
+            return emphasize(f"{s}.. 실화?")
         if idx % 3 == 1:
-            return f"이어서 보여드릴 곳은 {s}{josa(s, '이에요', '예요')}."
-        return f"다음은 {s} 차례예요."
-    return "이 공간도 사진으로 담아봤어요."
+            return emphasize(f"바로 {s}..!!")
+        return emphasize(f"여기 진짜 {s}")
+    return emphasize("이 공간 그대로 담았어")
 
 
 def _legacy_lines(f: dict[str, Any], style: str) -> list[dict[str, Any]]:
-    """사진 목록 없이 호출된 구버전 호환 템플릿."""
+    """사진 목록 없이 호출된 구버전 호환 템플릿 — 바이럴 구어체."""
     lines: list[dict[str, Any]] = []
     for h in _hook_lines(f, style):
-        lines.append({"type": "hook", "text": h, "photo_id": None})
+        lines.append({"type": "hook", "text": emphasize(h), "photo_id": None})
     if f["pool"]:
-        pool_name = "인피니티 수영장" if f["infinity"] else "수영장"
-        lines.append({"type": "body", "text": f"눈앞에 펼쳐진 {pool_name}, 물빛이 진짜 예술이에요.", "photo_id": None})
+        pool_name = "인피니티풀" if f["infinity"] else "수영장"
+        lines.append({"type": "body", "text": emphasize(f"문 열면 바로 {pool_name}"), "photo_id": None})
     if f["ocean"]:
-        lines.append({"type": "body", "text": "노을 질 땐 바다가 그대로 한 폭의 풍경이 되요.", "photo_id": None})
-    lines.append({"type": "body", "text": "객실에 누우면 정면으로 오션뷰가 펼쳐져요." if f["ocean"] else "객실은 깔끔하고 아늑해서 푹 쉬어지터라고요.", "photo_id": None})
+        lines.append({"type": "body", "text": emphasize("침대에서 오션뷰 직행"), "photo_id": None})
+    if f["jacuzzi"]:
+        lines.append({"type": "body", "text": emphasize("밤에 자쿠지.. 실화?"), "photo_id": None})
+    lines.append({"type": "body",
+                  "text": emphasize("이 가격에 이 구성.. 실화?" if f.get("price") else "아무도 몰랐으면 하는 곳"),
+                  "photo_id": None})
     lines.append({"type": "cta", "text": _cta_line(f, style), "photo_id": None})
     return lines
 
 
 def generate_script_free(analysis: dict[str, Any], photos: list[dict[str, Any]] | None = None,
                          hook_style: str | None = None) -> dict[str, Any]:
-    """선택한 컷 수·순서에 1:1 로 맞춘 대본 + 오프닝 타이틀 + 플랫폼 캐션.
+    """선택한 컷 수·순서에 1:1 로 맞춘 바이럴 대본 + 2단 훅 배너 + 플랫폼 캡션.
 
-    - 1번 컷 = 훜/오프닝, 2~N-1번 컷 = 각 컷의 scene_type·caption_hint + 숙소 특징 메모 문구(순서대로),
-      마지막 컷 = CTA. 모든 대본 줄에는 해당 컷 photo_id 가 연결된다.
+    - 1번 컷 = 훅(오프닝), 2~N-1번 컷 = 각 컷의 scene_type·caption_hint + 숙소 특징 메모 문구(순서대로),
+      마지막 컷 = 댓글·저장 유도 CTA. 모든 대본 줄에는 해당 컷 photo_id 가 연결된다.
+    - 숙소명·정확한 위치는 끝까지 숨긴다.
     """
     style = hook_style if hook_style in HOOK_STYLE_IDS else config.DEFAULT_HOOK_STYLE
     f = detect_features(analysis, photos)
+    region = f.get("region") or ""
     cuts = _selected_photos(photos)
-    clauses = parse_memo_clauses(analysis.get("memo") or "")
+    clauses = [_compact_clause(c, 8, region=region) for c in parse_memo_clauses(analysis.get("memo") or "")]
+    clauses = [c for c in clauses if c]
     title = build_hook_title(f, style)
+    sub = build_hook_sub(f, style)
+    if sub == title:
+        sub = "여기가면 됨!!"
     hashtags = _build_hashtags(f)
-    captions = build_captions(f, title, hashtags, style)
+    captions = build_captions(f, title, hashtags, style, sub)
     lines: list[dict[str, Any]] = []
     n = len(cuts)
     if n == 0:
@@ -431,23 +644,22 @@ def generate_script_free(analysis: dict[str, Any], photos: list[dict[str, Any]] 
         alloc: dict[int, list[str]] = {i: [] for i in range(n)}
         mid = list(range(1, n - 1)) if n >= 3 else []
         if clauses and mid:
-            m = len(mid)
-            for j, cl in enumerate(clauses):
-                gi = j if len(clauses) <= m else min(j * m // len(clauses), m - 1)
-                alloc[mid[gi]].append(cl)
+            grouped = _group_clauses(clauses, len(mid))
+            for k, gi in enumerate(mid):
+                alloc[gi] = grouped[k]
         elif clauses:
-            # 1~2컷이면 훜 한 줄에 메모 문구를 모두 포함
             alloc[0] = list(clauses)
         if n == 1:
-            memo_t = ", ".join(alloc[0])
-            text = " ".join(x for x in ((memo_t + "!") if memo_t else "", _cta_line(f, style)) if x)
+            memo_t = " ".join(_clause_line(c, 0) for c in alloc[0])
+            text = " ".join(x for x in (memo_t, _cta_line(f, style)) if x)
             lines.append({"type": "cta", "text": text, "photo_id": cuts[0]["id"]})
         else:
             hook_t = _hook_line_for_cut(f, style, cuts[0])
             if n == 2 and alloc[0]:
-                hook_t = hook_t.rstrip(".") + ". " + ", ".join(alloc[0]) + "."
+                hook_t = hook_t + " " + " ".join(_clause_line(c, 1 + j) for j, c in enumerate(alloc[0]))
             lines.append({"type": "hook", "text": hook_t, "photo_id": cuts[0]["id"]})
             for i in mid:
+                # 한 컷 = 한 줄 유지 → 트래블노트 숏컷 템포 (컷 길이 1.4~2.0초)
                 lines.append({"type": "body", "text": _body_line_for_cut(cuts[i], alloc[i], i),
                               "photo_id": cuts[i]["id"]})
             lines.append({"type": "cta", "text": _cta_line(f, style), "photo_id": cuts[-1]["id"]})
@@ -455,85 +667,101 @@ def generate_script_free(analysis: dict[str, Any], photos: list[dict[str, Any]] 
         "lines": lines,
         "hashtags": hashtags,
         "hook_title": title,
+        "hook_sub": sub,
         "hook_style": style,
         "captions": captions,
     }
 
 
 def _hook_lines(f: dict[str, Any], style: str) -> list[str]:
+    """사진 목록 없이 호출된 구버전 호환 훅 문장."""
     ocean, pool, infinity, price = f["ocean"], f["pool"], f["infinity"], f["price"]
     if style == "pov":
         if ocean:
-            first = "POV: 문 열자마자 바다가 펼쳐질 때."
+            first = "POV: 문 열자마자 바다가 펼쳐질 때"
         elif pool:
-            first = "POV: 방에서 한 걸음, 바로 수영장일 때."
+            first = "POV: 방에서 한 걸음, 바로 수영장"
         else:
-            first = "POV: 아무도 모르는 숙소에서 하루를 보낼 때."
-        return [first, "그 순간을 그대로 담아봤어요."]
+            first = "POV: 아무도 모르는 숙소에서"
+        return [first, "그 순간을 그대로 담았어"]
     if style == "number":
         if price and infinity:
-            first = f"1박 {price}에 인피니티풀이라니, 믿기나 해요?"
+            first = f"1박 {price}에 인피니티풀.. 실화?"
         elif infinity:
-            first = "1박 이 가격에 인피니티풀까지 가능하다고요?"
+            first = "1박 이 가격에 인피니티풀.. 실화?"
         elif price:
-            first = f"1박 {price}에 이 정도 오션뷰라니, 말이 돼요?"
+            first = f"1박 {price}.. 이 가격 실화?"
         elif ocean:
-            first = "1박 이 가격에 오션뷰까지, 말이 돼요?"
+            first = "1박 이 가격에 오션뷰.. 실화?"
         else:
-            first = "이 가격에 이 정도 퀄리티, 흔하지 않아요."
-        return [first, "숫자로 보면 더 놀라워요."]
+            first = "이 가격에 이 퀄리티.. 실화?"
+        return [first, "숫자로 보면 더 놀라워"]
     if style == "emotion":
         if ocean:
-            first = "아무 생각 없이 물멍하고 싶은 날, 있잖아요."
+            first = "아무 생각 없이 물멍하고 싶은 날"
         elif pool:
-            first = "그냥 물에 푹 빠지고 싶은 날, 있잖아요."
+            first = "그냥 물에 푹 빠지고 싶은 날"
         else:
-            first = "아무것도 안 하고 싶은 날, 딱 맞는 숙소예요."
-        return [first, "그런 날을 위한 숙소를 찾았어요."]
+            first = "아무것도 안 하고 싶은 날"
+        return [first, "아무도 몰랐으면 하는 곳"]
     if style == "twist":
-        return ["잠깐! 이 숙소 예약 전에 꼭 알아야 할 점이 있어요.", "알고 예약해야 후회 안 해요."]
+        return ["잠깐! 예약 전에 꼭 봐", "이 조건 모르면 손해..!!"]
     # curiosity (기본)
     if ocean:
-        first = "여기 어디인지 맞혀보세요. 바다가 통째로 보이는 숙소예요."
+        first = "여기 어디게? 바다 통째로 보임"
     else:
-        first = "여기 어디인지 맞혀보세요. 아직 아무도 안 알려준 숨은 숙소예요."
-    return [first, "지역도 숙소 이름도 아직은 비밀이에요."]
+        first = "여기 어디게? 아무도 모르는 숙소"
+    return [first, "숙소 이름은 아직 비밀이야"]
 
 
 def _cta_line(f: dict[str, Any], style: str) -> str:
-    region, acom = f["region"], f["accom_type"]
-    if region:
-        if style == "twist":
-            return f"예약 전 꼭 저장해두세요! 정답은 {region} {acom}, 댓글에 '{region}' 남겨주세요."
-        if style == "number":
-            return f"가성비 확인하고 싶다면 저장! 정답은 {region} {acom}, 댓글에 '{region}' 남겨주세요."
-        if style == "pov":
-            return f"여기는 바로 {region} {acom}! 저장해두고 댓글에 '{region}' 남겨주세요."
-        if style == "emotion":
-            return f"오늘 같은 날 떠나고 싶다면 저장! 정답은 {region} {acom}, 댓글에 '{region}' 남겨주세요."
-        return f"정답은 바로 {region} {acom}! 저장해두고 댓글에 '{region}' 남겨주세요."
+    """엔딩 댓글·저장 유도 CTA — 숙소명·지역은 공개하지 않는다."""
     if style == "twist":
-        return f"예약 전 꼭 저장해두세요! 정답은 {acom}, 댓글 남겨주세요."
+        return "예약 전에 저장! 궁금하면 댓글에 '숙소'"
     if style == "number":
-        return f"가성비 확인하고 싶다면 저장! 정답은 {acom}, 댓글 남겨주세요."
-    return f"정답은 {acom}! 나중에 가려면 저장해두고 댓글 남겨주세요."
+        return "가성비 확인은 저장! 댓글에 '숙소' 남겨줘"
+    if style == "pov":
+        return "저장해두고 댓글에 '숙소' 남겨주세요"
+    if style == "emotion":
+        return "저장해두고 다음 여행 때 바로 가기"
+    return "어디인지 궁금하면 댓글에 '숙소' 남겨주세요"
 
 
 _SYSTEM_PROMPT = (
-    "너는 한국어 여행 숏폼(쇼츠/릴스/틱톡) 대본 작가다. 조회수가 잘 나오는 '백코치 3단계 공식'을 따른다.\n"
-    "① 지역·숙소명을 숨긴 훜 1문장 → ② 각 컷 화면에 실제로 보이는 것 + 숙소 특징 메모 소구점 → ③ 저장·댓글 유도 CTA 1문장.\n"
-    "가장 중요한 규칙: 사용자가 고른 컷 수와 lines 배열 길이가 정확히 같아야 하며, i번째 줄은 첨부된 i번째 컷 이미지와 1:1 로 대응한다. "
+    "너는 @travel___note 스타일의 한국어 여행 숙소 숏폼(릴스/틱톡/쇼츠) 바이럴 카피라이터다. "
+    "조회수 잘 나오는 릴스의 '궁금증 후킹형' 대본을 쓴다. \"숙소 소개문\"은 절대 쓰지 마라.\n"
+    "[벤치마킹 예시 — 이런 톤으로 써라]\n"
+    "· \"한국의 삿포로 여기! / 산속 세모난 숙소 / 6명에 1박 10만원..??\"\n"
+    "· \"서울 숲캉스 숙소가 / 1박에 5만원..??\"\n"
+    "· \"객실 마다 가족탕이..?? / 프라이빗 온천 숙소 / 대중탕 갈 필요 없음!! 여기 가면 됨!!\"\n"
+    "· 본문 컷 예: \"문 열면 바로 바다\", \"이 가격에 온수풀까지 실화?\", \"아무도 몰랐으면 하는 곳\"\n"
+    "[절대 금지 — 하나라도 나오면 실패]\n"
+    "1) 브로셔 설명문: '~가 있습니다', '~를 즐길 수 있습니다', '~이 제공됩니다', '~에 위치한', '~을 자랑합니다', "
+    "'~으로 유명합니다', '~추천합니다', '~편리합니다' 같은 안내·설명 투 금지.\n"
+    "2) 시설 나열식 나열('수영장, 자쿠지, 조식이 있고…') 금지.\n"
+    "3) 숙소명·브랜드명·정확한 주소·지역명을 대본·훅·CTA·캡션에 노출 금지 — 숙소명과 위치는 끝까지 숨긴다.\n"
+    "[필수 규칙]\n"
+    "- 반드시 한국어 구어체 반말/친구 말투. 비유('한국의 삿포로'), 반전 숫자('6명에 1박 10만원..??'), "
+    "단정('여기가면 됨!!'), 체감·이득·리액션('문 열면 바로 바다', '이 가격에 온수풀까지 실화?', '아무도 몰랐으면 하는 곳')을 써라.\n"
+    "- lines 배열 길이는 선택한 컷 수와 정확히 같아야 하고, i번째 줄은 첨부된 i번째 컷 이미지와 1:1 대응한다. "
     "각 컷 이미지를 실제로 보고, 그 화면에 보이는 것과 그 컷의 장면 태그·컷 한 줄 메모만 묘사하라. 보이지 않는 시설·풍경을 지어내지 말라.\n"
-    "‘특징 메모 핵심 문구’로 주어진 문구는 빠짐없이 본문 줄들에 그대로(문구 그대로) 포함하라.\n"
-    "규칙: 한 줄은 45자 이내의 말하듯 자연스러운 한국어 문장 하나. 이모지·해시태그·따옴표 강조 금지. "
-    "지역과 숙소 이름은 CTA에서만 공개한다.\n"
-    "훜 스타일을 반드시 따르라 — 호기심 갭(curiosity): 정체·지역을 숨겨 궁금증 유발 / POV(pov): 'POV:' 1인칭 시점 / "
-    "숫자·가성비(number): 가격·숫자 강조 / 공감·감성(emotion): 휴식·힐링 감정 자극 / 반전·주의(twist): 예약 전 주의점.\n"
-    "hook_title 은 화면에 크게 띄울 오프닝 훜 타이틀로, 공백 포함 15자 이내의 짧고 강한 문구다.\n"
-    "hashtags 는 핵심 해시태그 6~8개, captions 는 인스타그램 릴스·틱톡·유튜브 쇼츠에 그대로 붙여넣을 업로드 캡션이다.\n"
+    "- 1번째 줄(type=hook): 1번째 컷에 맞는 1초 후킹 한 줄. 2~N-1번째 줄(type=body): 각 컷의 체감·이득·구어체 리액션. "
+    "마지막 줄(type=cta): 댓글·저장 유도 CTA (예: \"어디인지 궁금하면 댓글에 '숙소' 남겨주세요\", \"저장해두고 다음 여행 때 바로 가기\"). "
+    "CTA에서도 숙소명·위치를 공개하지 마라.\n"
+    "- 한 줄은 공백 포함 10~18자 임팩트 구어체 한 문장(최대 24자). 이모지·해시태그·따옴표 강조 금지.\n"
+    "- 핵심 숫자와 강조어는 자막에서 노란색으로 강조되도록 **...** 마크업으로 감싸라. "
+    "예: \"1박 **35만원** 실화?\", \"**온수풀**까지 실화?\", \"**프라이빗** 온천 숙소\". 한 줄에 1~2개만.\n"
+    "- '특징 메모 핵심 문구'의 소구점은 빠짐없이 살리되, 문구를 그대로 나열하지 말고 10~18자 구어체 리액션으로 녹여라.\n"
+    "- hook_title: 화면 위에 크게 띄울 2단 훅 배너의 메인 카피(공백 포함 15자 이내, 노란/흰 대비 타이포). "
+    "hook_sub: 그 아래 흰색 알약 박스에 들어갈 서브 카피(18자 이내, 예: \"1박 이 가격 실화..??\", \"여기가면 됨!!\").\n"
+    "- 훅 스타일을 반드시 따르라 — curiosity: 비유·궁금증으로 위치를 숨김 / pov: 'POV:' 1인칭 시점 / "
+    "number: 반전 가격·숫자 강조 / emotion: 공감·감성 구어체 / twist: '예약 전에 꼭 보세요' 반전·주의.\n"
+    "- hashtags: 핵심 해시태그 6~8개(지역명 해시태그 금지). captions: 인스타그램 릴스·틱톡·유튜브 쇼츠에 그대로 붙여넣을 "
+    "업로드 캡션으로, 궁금증을 유지하고 댓글에 '숙소'를 유도하라. 숙소명·정확한 위치는 캡션에도 쓰지 마라.\n"
     "반드시 아래 JSON 형식만 출력한다.\n"
-    '{"hook_title":"15자 이내 훜 타이틀","lines":[{"type":"hook","text":"..."},{"type":"body","text":"..."},'
-    '{"type":"cta","text":"..."}],"hashtags":["#여행","#숙소"],'
+    '{"hook_title":"15자 이내 메인 훅","hook_sub":"18자 이내 서브 훅",'
+    '"lines":[{"type":"hook","text":"..."},{"type":"body","text":"..."},{"type":"cta","text":"..."}],'
+    '"hashtags":["#여행쇼츠","#숙소추천"],'
     '"captions":{"instagram":"캡션 문장","tiktok":"캡션 문장","shorts":"캡션 문장"}}'
 )
 
@@ -561,24 +789,33 @@ def _build_user_prompt(analysis: dict[str, Any], photos: list[dict[str, Any]] | 
             "첨부": attached,
         })
     info = {
-        "숙소명(참고용, 훜에서는 숨김)": _clean_title(analysis.get("title") or ""),
-        "지역(CTA에서만 공개)": f["region"] or "미상",
-        "소개": analysis.get("description") or "",
+        "숙소명(참고용 — 대본·훅·CTA·캡션 어디에도 쓰지 말 것)": _clean_title(analysis.get("title") or ""),
+        "지역(대본·훅·CTA·캡션에 노출 금지)": f["region"] or "미상",
+        "소개(참고용 — 설명문 그대로 베끼지 말 것)": analysis.get("description") or "",
         "숙소 특징 메모": analysis.get("memo") or "",
-        "특징 메모 핵심 문구(반드시 본문 대본에 그대로 포함)": clauses,
+        "특징 메모 핵심 문구(소구점을 빠짐없이 구어체로 녹일 것)": clauses,
         "선택한 컷 구성(화면 순서 = 대본 줄 순서, 1:1)": cut_info,
-        "선택한 훜 스타일": {"id": style, "label": meta["label"], "설명": meta["desc"], "예시": meta["examples"]},
+        "선택한 훅 스타일": {"id": style, "label": meta["label"], "설명": meta["desc"], "예시": meta["examples"]},
+        "참고 벤치마킹 카피(@travel___note)": [
+            "한국의 삿포로 여기! / 산속 세모난 숙소 / 6명에 1박 10만원..??",
+            "서울 숲캉스 숙소가 / 1박에 5만원..??",
+            "객실 마다 가족탕이..?? / 프라이빗 온천 숙소 / 대중탕 갈 필요 없음!! 여기 가면 됨!!",
+        ],
     }
     n = len(cuts)
     return (
-        f"아래 숙소 정보로 쇼츠 대본 JSON을 만들어라.\n"
+        f"아래 숙소 정보로 @travel___note 스타일 '바이럴 궁금증 후킹형' 쇼츠 대본 JSON을 만들어라.\n"
         f"매우 중요: 선택한 컷은 총 {n}개이고, lines 배열은 정확히 {n}줄이어야 한다. i번째 줄은 첨부된 i번째 컷 이미지와 1:1 로 대응한다.\n"
-        f"- 1번째 줄(type=hook): 1번째 컷 이미지에 맞는 훜. 지역·숙소명은 숨긴다.\n"
-        f"- 2번째~{max(n - 1, 1)}번째 줄(type=body): 해당 컷 이미지에 실제로 보이는 것만 묘사하고 그 컷의 장면 태그·컷 한 줄 메모를 반영한다.\n"
+        f"- 1번째 줄(type=hook): 1번째 컷 이미지에 맞는 1초 후킹 한 줄. 비유·반전·단정으로 '어디지?!' 궁금증을 만들어라.\n"
+        f"- 2번째~{max(n - 1, 1)}번째 줄(type=body): 해당 컷 이미지에 실제로 보이는 것만 묘사하고, 장면 태그·컷 한 줄 메모를 구어체 리액션으로 살려라. "
+        "브로셔 설명문('~가 있습니다', '~를 즐길 수 있습니다', '~에 위치한' 등) 절대 금지.\n"
         "- 동영상 클립이나 Flow 영상이 연결된 컷은 첨부된 '앞/중간 프레임'의 실제 장면(움직임·배치·분위기)까지 보고 자막을 써라.\n"
-        f"- 마지막 줄(type=cta): 저장·댓글 유도와 지역·숙소 공개.\n"
-        "- ‘특징 메모 핵심 문구’는 빠짐없이 본문 줄들에 문구 그대로 포함한다.\n"
-        "- hook_title 은 15자 이내, captions 는 플랫폼별 업로드용 캡션으로 써라.\n"
+        "- 마지막 줄(type=cta): 댓글·저장 유도 CTA. 예: \"어디인지 궁금하면 댓글에 '숙소' 남겨주세요\", \"저장해두고 다음 여행 때 바로 가기\". "
+        "숙소명·지역은 CTA에서도 공개하지 마라.\n"
+        "- 한 줄은 공백 포함 10~18자 임팩트 구어체(최대 24자). 핵심 숫자·강조어는 **...** 로 감싸라(예: **35만원**, **온수풀**).\n"
+        "- '특징 메모 핵심 문구'의 소구점은 빠짐없이 구어체로 녹여라.\n"
+        "- hook_title(15자 이내 메인) + hook_sub(18자 이내 서브 알약 박스)를 함께 써라. "
+        "captions 는 플랫폼별 업로드용 캡션으로, 궁금증 유지 + 댓글 '숙소' 유도, 숙소명·위치 미노출.\n"
         + json.dumps(info, ensure_ascii=False, indent=2)
     )
 
@@ -722,6 +959,7 @@ def _parse_llm_json(text: str) -> dict[str, Any]:
         "lines": lines,
         "hashtags": hashtags[:8],
         "hook_title": str(data.get("hook_title") or "").strip(),
+        "hook_sub": str(data.get("hook_sub") or "").strip(),
         "captions": caps,
     }
 
@@ -755,35 +993,98 @@ def _align_lines_to_cuts(llm_lines: list[dict[str, Any]], analysis: dict[str, An
     return out
 
 
-def _ensure_memo_in_lines(lines: list[dict[str, Any]], clauses: list[str]) -> None:
-    """특징 메모 핵심 문구가 빠짐없이 본문 줄에 직접 포함되게 보장한다."""
+def _ensure_memo_in_lines(lines: list[dict[str, Any]], clauses: list[str], region: str = "") -> None:
+    """특징 메모 소구점이 빠짐없이 본문 줄에 들어가게 보장한다(**강조** 마크업은 벗겨 비교)."""
     if not clauses or not lines:
         return
     mids = lines[1:-1] if len(lines) >= 3 else lines
     if not mids:
         mids = lines
     for cl in clauses:
-        norm_cl = re.sub(r"\s+", "", cl)
-        joined = re.sub(r"\s+", "", " ".join(str(l.get("text") or "") for l in mids))
+        short = _compact_clause(cl, region=region)
+        if not short:
+            continue
+        norm_cl = re.sub(r"\s+", "", strip_emphasis(short))
+        joined = re.sub(r"\s+", "", " ".join(strip_emphasis(str(l.get("text") or "")) for l in mids))
         if norm_cl in joined:
             continue
         tgt = min(mids, key=lambda l: len(str(l.get("text") or "")))
-        txt = str(tgt.get("text") or "").rstrip(" .!")
-        tgt["text"] = re.sub(r"\s+", " ", f"{txt}, {cl}.").strip()[:200]
+        txt = strip_emphasis(str(tgt.get("text") or "")).rstrip(" .!")
+        tgt["text"] = re.sub(r"\s+", " ", f"{txt}, {short}").strip()[:200]
+
+
+_BROCHURE_SUBS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"즐길 수 있습니다\.?"), " 즐길 수 있어요"),
+    (re.compile(r"이용할 수 있습니다\.?"), " 이용할 수 있어요"),
+    (re.compile(r"제공(?:합니다|됩니다|해 드립니다)\.?"), " 나와요"),
+    (re.compile(r"자랑합니다\.?"), " 좋아"),
+    (re.compile(r"위치한"), "있는"),
+    (re.compile(r"추천합니다\.?"), " 추천해요"),
+    (re.compile(r"있습니다\.?"), " 있어요"),
+    (re.compile(r"입니다\.?"), "이야"),
+]
+
+
+def _hide_secrets(text: str, analysis: dict[str, Any], f: dict[str, Any]) -> str:
+    """숙소명·지역명이 대본·캡션에 새어 나오지 않게 '이 숙소'/'여기'로 바꾼다."""
+    s = str(text or "")
+    name = _clean_title(analysis.get("title") or "")
+    for token in sorted({name, name.split(" ")[0] if name else "", f.get("region") or ""}, key=len, reverse=True):
+        if not token or len(token) < 2:
+            continue
+        if token in s:
+            s = s.replace(token, "이 숙소" if token == name and name else "여기")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _viralize_line(text: str, analysis: dict[str, Any], f: dict[str, Any]) -> str:
+    """LLM 대본 줄에서 브로셔 문체·숙소명/지역 노출을 걷어내고 구어체로 다듬는다."""
+    s = strip_emphasis(str(text or ""))
+    # **강조** 마크업은 유지하고 싶으므로 분리 후 처리
+    marks: list[str] = []
+
+    def _hold(m: re.Match[str]) -> str:
+        marks.append(m.group(1))
+        return f"\x00{len(marks) - 1}\x00"
+
+    s = re.sub(r"\*\*(.+?)\*\*", _hold, s)
+    s = _hide_secrets(s, analysis, f)
+    for pat, rep in _BROCHURE_SUBS:
+        s = pat.sub(rep, s)
+    s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"\x00(\d+)\x00", lambda m: f"**{marks[int(m.group(1))]}**", s)
+    return s
 
 
 def _finalize_script(out: dict[str, Any], analysis: dict[str, Any], photos: list[dict[str, Any]] | None,
                      hook_style: str | None) -> dict[str, Any]:
-    """LLM/무료 결과 모두 1:1 컷 정렬 · hook_title(15자) · hashtags(6~8개) · captions 구조를 보장한다."""
+    """LLM/무료 결과 모두 1:1 컷 정렬 · hook_title(15자) · hook_sub(18자) · hashtags(6~8개) 구조를 보장한다."""
     style = hook_style if hook_style in HOOK_STYLE_IDS else config.DEFAULT_HOOK_STYLE
     f = detect_features(analysis, photos)
+    region = f.get("region") or ""
     if out.get("lines") and _selected_photos(photos):
         out["lines"] = _align_lines_to_cuts(out.get("lines") or [], analysis, photos, style)
-        _ensure_memo_in_lines(out["lines"], parse_memo_clauses(analysis.get("memo") or ""))
-    title = fit_hook_title(out.get("hook_title") or "") or build_hook_title(f, style)
-    hashtags = _pad_hashtags(out.get("hashtags") or _build_hashtags(f), f)
+        _ensure_memo_in_lines(out["lines"], parse_memo_clauses(analysis.get("memo") or ""), region)
+    for ln in out.get("lines") or []:
+        ln["text"] = _viralize_line(ln.get("text") or "", analysis, f)
+    raw_title = out.get("hook_title") or ""
+    raw_sub = out.get("hook_sub") or ""
+    title = fit_hook_title(raw_title) if raw_title else ""
+    if not title or _hide_secrets(title, analysis, f) != title:
+        title = build_hook_title(f, style)
+    if f.get("region") and f["region"] in title:
+        title = build_hook_title(f, style)
+    sub = fit_hook_sub(raw_sub) if raw_sub else ""
+    if not sub or _hide_secrets(sub, analysis, f) != sub:
+        sub = build_hook_sub(f, style)
+    if sub == title:
+        sub = fit_hook_sub("여기가면 됨!!")
+    hashtags = [t for t in _pad_hashtags(out.get("hashtags") or _build_hashtags(f), f)
+                if not (region and region in t)]
+    if len(hashtags) < 6:
+        hashtags = _pad_hashtags(hashtags, f)
     raw_caps = out.get("captions") if isinstance(out.get("captions"), dict) else {}
-    free_caps = build_captions(f, title, hashtags, style)
+    free_caps = build_captions(f, title, hashtags, style, sub)
     caps: dict[str, dict[str, Any]] = {}
     for key in ("instagram", "tiktok", "shorts"):
         base = free_caps[key]
@@ -796,12 +1097,21 @@ def _finalize_script(out: dict[str, Any], analysis: dict[str, Any], photos: list
             cap_text = rc.strip()
         if not cap_text:
             cap_text = base["caption"]
+        else:
+            cap_text = _hide_secrets(cap_text, analysis, f)
+            for pat, rep in _BROCHURE_SUBS:
+                cap_text = pat.sub(rep, cap_text)
+            cap_text = re.sub(r"\s+", " ", cap_text).strip()
         tags = extra_tags or base["hashtags"]
         tags = [t if t.startswith("#") else "#" + t.replace(" ", "") for t in tags if t][:8]
-        tags = _pad_hashtags(tags, f)
+        tags = [t for t in _pad_hashtags(tags, f) if not (region and region in t)]
+        if len(tags) < 6:
+            tags = _pad_hashtags(tags, f)
+        tags = [t for t in tags if not (region and region in t)]
         caps[key] = {"label": base["label"], "caption": cap_text, "hashtags": tags}
     out["hashtags"] = hashtags
     out["hook_title"] = title
+    out["hook_sub"] = sub
     out["hook_style"] = style
     out["captions"] = caps
     return out
@@ -943,7 +1253,8 @@ async def generate_script(provider: str, analysis: dict[str, Any], photos: list[
 
 
 def script_full_text(lines: list[dict[str, Any]], hashtags: list[str] | None = None) -> str:
-    body = "\n".join((ln.get("text") or "").strip() for ln in lines if (ln.get("text") or "").strip())
+    body = "\n".join(strip_emphasis((ln.get("text") or "").strip()) for ln in lines
+                     if strip_emphasis((ln.get("text") or "").strip()))
     if hashtags:
         body += "\n\n" + " ".join(hashtags)
     return body.strip()

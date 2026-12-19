@@ -253,20 +253,27 @@ def ensure_ad_badge(project_dir: Path, text: str = "광고") -> Path:
 
 
 # --------------------------------------------------------------------------- #
-# 오프닝 후킹 타이틀 배너 (0.0~2.6초 · 화면 상단~중상단 세이프존)
+# v1.5.0 @travel___note 스타일 2단 대비 오프닝 훅 배너 (0.0~2.8초 · 상단 세이프존)
+#   노란색/흰색 굵은 메인 카피(2줄 대비) + 흰색 알약 박스 서브 카피 + 굵은 검정 외곽선
 # --------------------------------------------------------------------------- #
 HOOK_BANNER_STYLES: dict[str, dict[str, Any]] = {
-    "curiosity": {"text": (255, 228, 70, 255), "border": (255, 214, 64, 245), "bg": (10, 14, 26, 216)},
-    "pov": {"text": (255, 255, 255, 255), "border": (91, 231, 255, 240), "bg": (8, 16, 30, 216)},
-    "number": {"text": (255, 228, 70, 255), "border": (255, 138, 91, 245), "bg": (18, 12, 22, 218)},
-    "emotion": {"text": (255, 255, 255, 255), "border": (255, 179, 199, 240), "bg": (18, 12, 24, 218)},
-    "twist": {"text": (255, 228, 70, 255), "border": (255, 92, 92, 245), "bg": (22, 10, 16, 222)},
+    "curiosity": {"main1": (255, 230, 0, 255), "main2": (255, 255, 255, 255),
+                  "pill_bg": (255, 255, 255, 246), "pill_text": (14, 14, 20, 255)},
+    "pov": {"main1": (255, 230, 0, 255), "main2": (255, 255, 255, 255),
+            "pill_bg": (255, 255, 255, 246), "pill_text": (14, 14, 20, 255)},
+    "number": {"main1": (255, 230, 0, 255), "main2": (255, 255, 255, 255),
+               "pill_bg": (255, 255, 255, 246), "pill_text": (14, 14, 20, 255)},
+    "emotion": {"main1": (255, 230, 0, 255), "main2": (255, 255, 255, 255),
+                "pill_bg": (255, 255, 255, 246), "pill_text": (14, 14, 20, 255)},
+    "twist": {"main1": (255, 230, 0, 255), "main2": (255, 255, 255, 255),
+              "pill_bg": (255, 255, 255, 246), "pill_text": (14, 14, 20, 255)},
 }
 
 
-def _hook_lines(text: str, font: ImageFont.FreeTypeFont, probe: ImageDraw.ImageDraw, max_w: int, scale: int) -> list[str]:
-    """한 줄에 안 들어가면 두 줄로 균형 있게 나눈다."""
-    bb = probe.textbbox((0, 0), text, font=font, stroke_width=4 * scale)
+def _banner_wrap(text: str, font: ImageFont.FreeTypeFont, probe: ImageDraw.ImageDraw,
+                 max_w: int, scale: int, stroke_w: int) -> list[str]:
+    """메인 카피를 최대 2줄로 균형 있게 나눈다."""
+    bb = probe.textbbox((0, 0), text, font=font, stroke_width=stroke_w)
     if (bb[2] - bb[0]) / scale <= max_w:
         return [text]
     spaces = [i for i, ch in enumerate(text) if ch == " "]
@@ -279,59 +286,103 @@ def _hook_lines(text: str, font: ImageFont.FreeTypeFont, probe: ImageDraw.ImageD
     return [text[:mid].strip(), text[mid:].strip()]
 
 
-def ensure_hook_banner(project_dir: Path, text: str, style: str = "curiosity") -> dict[str, Any]:
-    """오프닝 훅 타이틀 배너 PNG(라운드 반투명 다크/포인트 박스 + 선명한 노란색/흰색 글씨).
+def _fit_font_size(lines: list[str], probe: ImageDraw.ImageDraw, max_w: int, scale: int,
+                   candidates: tuple[int, ...]) -> int:
+    for size in candidates:
+        f = load_font(size * scale)
+        sw = max(8, int(size * 0.15)) * scale
+        if all((probe.textbbox((0, 0), ln, font=f, stroke_width=sw)[2]
+                - probe.textbbox((0, 0), ln, font=f, stroke_width=sw)[0]) / scale <= max_w for ln in lines):
+            return size
+    return candidates[-1]
 
-    반환값의 y 는 1080×1920 프레임에서 배너 상단 y 좌표(상단~중상단 세이프존, 250~380px).
+
+def ensure_hook_banner(project_dir: Path, text: str, style: str = "curiosity",
+                       sub_text: str = "") -> dict[str, Any]:
+    """2단 대비 오프닝 훅 배너 PNG — 노랑/흰 굵은 메인 + 흰색 알약 박스 서브 + 굵은 검정 외곽선.
+
+    반환값의 y 는 1080×1920 프레임에서 배너 상단 y 좌표(상단 세이프존, 220~420px).
     """
     text = re.sub(r"\s+", " ", (text or "").strip())[:config.HOOK_TITLE_MAX]
+    sub_text = re.sub(r"\s+", " ", (sub_text or "").strip())[:config.HOOK_SUB_MAX]
     out = project_dir / "output" / "hook_banner.png"
     out.parent.mkdir(parents=True, exist_ok=True)
     pal = HOOK_BANNER_STYLES.get(style) or HOOK_BANNER_STYLES["curiosity"]
-    s = 2  # 고해상도로 그린 뒤 축소 (둥근 모서리·글자 매끄럽게)
-    max_text_w = 900
+    s = 2  # 2배 해상도로 그린 뒤 축소 (외곽선·둥근 알약 매끄럽게)
+    W = config.VIDEO_W
+    max_text_w = 940
     probe = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
-    font_px = 76
-    font = load_font(font_px * s)
-    lines = [text] if text else []
-    for size in (88, 82, 76, 70, 64, 58):
-        f = load_font(size * s)
-        bb = probe.textbbox((0, 0), text, font=f, stroke_width=4 * s)
-        if (bb[2] - bb[0]) / s <= max_text_w:
-            font_px, font, lines = size, f, [text]
-            break
-    else:
-        font_px = 82
-        font = load_font(font_px * s)
-        lines = _hook_lines(text, font, probe, max_text_w, s) if text else []
 
-    pad_x, pad_y = 46, 30
-    line_h = int(font_px * s * 1.16)
-    widths = []
-    for ln in lines:
-        bb = probe.textbbox((0, 0), ln, font=font, stroke_width=4 * s)
-        widths.append(bb[2] - bb[0])
-    tw = max(widths) if widths else 0
-    bw = int(tw + pad_x * 2 * s)
-    bh = int(line_h * max(len(lines), 1) + pad_y * 2 * s - (len(lines) - 1) * font_px * s * 0.08)
-    layer = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
-    d = ImageDraw.Draw(layer)
-    d.rounded_rectangle([0, 0, bw - 1, bh - 1], radius=34 * s, fill=pal["bg"],
-                        outline=pal["border"], width=5 * s)
-    # 안쪽 얇은 포인트 라인 (배너 깊이감)
-    d.rounded_rectangle([9 * s, 9 * s, bw - 9 * s, bh - 9 * s], radius=26 * s,
-                        outline=(255, 255, 255, 46), width=2 * s)
-    for i, ln in enumerate(lines):
-        bb = d.textbbox((0, 0), ln, font=font, stroke_width=4 * s)
+    # --- 메인 카피: 15자 이내를 최대 2줄로 나눠 큰 굵은 글씨로 ---
+    if text:
+        first_size = 104
+        f_probe = load_font(first_size * s)
+        main_lines = _banner_wrap(text, f_probe, probe, max_text_w, s, int(first_size * 0.15) * s)
+        main_px = _fit_font_size(main_lines, probe, max_text_w, s, (104, 98, 92, 86, 80, 74, 68, 62))
+    else:
+        main_lines, main_px = [], 92
+    main_font = load_font(main_px * s)
+    main_stroke = max(8, int(main_px * 0.15))
+    line_h = int(main_px * 1.12)
+    main_h = line_h * len(main_lines)
+
+    # --- 서브 카피: 흰색 알약 박스 + 검정 굵은 글씨 ---
+    pill_px = 52
+    pill_font = load_font(pill_px * s)
+    pill_pad_x, pill_pad_y = 34, 16
+    pill_w = pill_h = 0
+    if sub_text:
+        for size in (54, 50, 46, 42, 38, 34):
+            f = load_font(size * s)
+            bb = probe.textbbox((0, 0), sub_text, font=f)
+            if (bb[2] - bb[0]) / s <= max_text_w - 80:
+                pill_px, pill_font = size, f
+                break
+        bb = probe.textbbox((0, 0), sub_text, font=pill_font)
+        pill_w = int((bb[2] - bb[0]) / s) + pill_pad_x * 2
+        pill_h = int(pill_px * 1.28) + pill_pad_y * 2
+
+    gap = 22 if (main_lines and sub_text) else 0
+    top_pad, bottom_pad = 8, 12
+    H = max(main_h + gap + pill_h + top_pad + bottom_pad, 60)
+
+    canvas = Image.new("RGBA", (W * s, H * s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(canvas)
+
+    # 메인 카피 (그림자 → 굵은 검정 외곽선 → 노랑/흰 채움)
+    y = top_pad * s
+    for i, ln in enumerate(main_lines):
+        bb = d.textbbox((0, 0), ln, font=main_font, stroke_width=main_stroke * s)
         lw, lh = bb[2] - bb[0], bb[3] - bb[1]
-        tx = (bw - lw) / 2 - bb[0]
-        ty = pad_y * s + i * line_h + (line_h - lh) / 2 - bb[1]
-        d.text((tx, ty), ln, font=font, fill=pal["text"], stroke_width=4 * s, stroke_fill=(0, 0, 0, 200))
-    img = layer.resize((max(bw // s, 1), max(bh // s, 1)), Image.LANCZOS)
+        tx = (W * s - lw) / 2 - bb[0]
+        ty = y + (line_h * s - lh) / 2 - bb[1]
+        d.text((tx, ty + 10 * s), ln, font=main_font, fill=(0, 0, 0, 150),
+               stroke_width=main_stroke * s, stroke_fill=(0, 0, 0, 120))
+        fill = pal["main1"] if i == 0 else pal["main2"]
+        d.text((tx, ty), ln, font=main_font, fill=fill,
+               stroke_width=main_stroke * s, stroke_fill=(0, 0, 0, 255))
+        y += line_h * s
+
+    # 서브 카피 알약 박스
+    if sub_text:
+        py = top_pad * s + main_h * s + gap * s
+        px = (W * s - pill_w * s) / 2
+        radius = int(pill_h * s / 2)
+        d.rounded_rectangle([px, py + 7 * s, px + pill_w * s, py + pill_h * s + 7 * s],
+                            radius=radius, fill=(0, 0, 0, 110))
+        d.rounded_rectangle([px, py, px + pill_w * s, py + pill_h * s], radius=radius,
+                            fill=pal["pill_bg"])
+        bb = d.textbbox((0, 0), sub_text, font=pill_font)
+        tw, th = bb[2] - bb[0], bb[3] - bb[1]
+        tx = px + (pill_w * s - tw) / 2 - bb[0]
+        ty = py + (pill_h * s - th) / 2 - bb[1]
+        d.text((tx, ty), sub_text, font=pill_font, fill=pal["pill_text"])
+
+    img = canvas.resize((W, H), Image.LANCZOS)
     img.save(out)
-    w, h = img.size
-    y = int(min(max(330 - h // 2, 250), 380))
-    return {"path": str(out), "width": w, "height": h, "y": y, "text": text, "style": style}
+    y_pos = int(min(max(340 - H // 2, 220), 420))
+    return {"path": str(out), "width": W, "height": H, "y": y_pos, "text": text,
+            "sub_text": sub_text, "style": style, "main_lines": main_lines}
 
 
 # --------------------------------------------------------------------------- #

@@ -161,12 +161,15 @@ def _settings_payload() -> dict[str, Any]:
     out["color_grades"] = video_engine.COLOR_GRADES_LIST
     out["viral"] = {
         "hook_title_max": config.HOOK_TITLE_MAX,
+        "hook_sub_max": config.HOOK_SUB_MAX,
         "hook_banner_duration": config.HOOK_BANNER_DURATION,
         "safe_zone_bottom": config.SAFE_ZONE_BOTTOM,
         "subtitle_margin_v": config.SUBTITLE_MARGIN_V,
         "ad_badge_y": config.AD_BADGE_Y,
         "ad_badge_margin_x": config.AD_BADGE_MARGIN_X,
         "bgm_volume_db": config.BGM_VOLUME_DB,
+        "default_pacing": config.DEFAULT_PACING,
+        "ending_ctas": script_engine.ENDING_CTAS,
     }
     return out
 
@@ -730,7 +733,7 @@ async def _generate_clips(project: dict[str, Any], project_dir: Path, default_pr
         if engine == "free":
             try:
                 rec = await asyncio.to_thread(video_engine.render_clip, project_dir, ph, out, durs[i], i, log,
-                                              color_grade)
+                                              color_grade, bool(pacing == "travelnote_shortcut" and i == 0))
             except FFmpegNotFoundError as exc:
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
             except Exception as exc:  # noqa: BLE001
@@ -895,6 +898,7 @@ class ScriptUpdateRequest(BaseModel):
     hashtags: list[str] | None = None
     tts: TtsPatch | None = None
     hook_title: str | None = None
+    hook_sub: str | None = None
     hook_title_enabled: bool | None = None
     hook_style: str | None = None
 
@@ -940,6 +944,7 @@ async def api_generate_script(pid: str, payload: ScriptGenerateRequest | None = 
         "generated_at": store.now_iso(),
         "hook_style": out.get("hook_style", hook_style),
         "hook_title": (out.get("hook_title") or "")[:config.HOOK_TITLE_MAX],
+        "hook_sub": script_engine.fit_hook_sub(out.get("hook_sub") or "")[:config.HOOK_SUB_MAX],
         "hook_title_enabled": bool(prev.get("hook_title_enabled", True)),
         "captions": out.get("captions") or {},
     }
@@ -973,6 +978,8 @@ async def api_update_script(pid: str, payload: ScriptUpdateRequest):
         p["script"]["hashtags"] = tags
     if payload.hook_title is not None:
         p["script"]["hook_title"] = script_engine.fit_hook_title(payload.hook_title)[:config.HOOK_TITLE_MAX]
+    if payload.hook_sub is not None:
+        p["script"]["hook_sub"] = script_engine.fit_hook_sub(payload.hook_sub)[:config.HOOK_SUB_MAX]
     if payload.hook_title_enabled is not None:
         p["script"]["hook_title_enabled"] = bool(payload.hook_title_enabled)
     if payload.hook_style is not None:
@@ -1007,6 +1014,7 @@ async def api_generate_audio(pid: str, payload: TtsPatch | None = Body(default=N
         p["script"] = {"provider": "free", "lines": out["lines"], "hashtags": out["hashtags"],
                        "generated": True, "generated_at": store.now_iso(),
                        "hook_style": out.get("hook_style", style), "hook_title": out.get("hook_title", ""),
+                       "hook_sub": out.get("hook_sub", ""),
                        "hook_title_enabled": bool(prev_script.get("hook_title_enabled", True)),
                        "captions": out.get("captions") or {}}
     try:
