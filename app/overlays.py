@@ -2,6 +2,7 @@
 `광고` 배지, 한 줄 자막 PNG 오버레이."""
 from __future__ import annotations
 
+import hashlib
 import math
 import random
 import re
@@ -298,13 +299,16 @@ def _fit_font_size(lines: list[str], probe: ImageDraw.ImageDraw, max_w: int, sca
 
 
 def ensure_hook_banner(project_dir: Path, text: str, style: str = "curiosity",
-                       sub_text: str = "") -> dict[str, Any]:
+                       sub_text: str = "", title_max: int | None = None,
+                       sub_max: int | None = None) -> dict[str, Any]:
     """2단 대비 오프닝 훅 배너 PNG — 노랑/흰 굵은 메인 + 흰색 알약 박스 서브 + 굵은 검정 외곽선.
 
     반환값의 y 는 1080×1920 프레임에서 배너 상단 y 좌표(상단 세이프존, 220~420px).
     """
-    text = re.sub(r"\s+", " ", (text or "").strip())[:config.HOOK_TITLE_MAX]
-    sub_text = re.sub(r"\s+", " ", (sub_text or "").strip())[:config.HOOK_SUB_MAX]
+    tmax = int(title_max or config.HOOK_TITLE_MAX)
+    smax = int(sub_max or config.HOOK_SUB_MAX)
+    text = re.sub(r"\s+", " ", (text or "").strip())[:tmax]
+    sub_text = re.sub(r"\s+", " ", (sub_text or "").strip())[:smax]
     out = project_dir / "output" / "hook_banner.png"
     out.parent.mkdir(parents=True, exist_ok=True)
     pal = HOOK_BANNER_STYLES.get(style) or HOOK_BANNER_STYLES["curiosity"]
@@ -428,3 +432,295 @@ def render_subtitle_png(text: str, out_path: Path, max_chars: int = 15, center_y
     out_path.parent.mkdir(parents=True, exist_ok=True)
     img.save(out_path)
     return out_path
+
+
+# --------------------------------------------------------------------------- #
+# v1.6.0 정보 그래픽 오버레이 템플릿 5종 (영상실/대본실에서 선택 · 특정 컷 또는 전체)
+# --------------------------------------------------------------------------- #
+GRAPHIC_TEMPLATES: list[dict[str, Any]] = [
+    {
+        "id": "price_stamp", "icon": "💸", "label": "가격 스탬프",
+        "desc": "정가에 취소선 → 특가 스탬프로 반전 가격을 강조",
+        "fields": [
+            {"key": "original", "label": "정가", "default": "25만원", "placeholder": "예) 25만원", "max": 14},
+            {"key": "sale", "label": "특가", "default": "12만원", "placeholder": "예) 12만원", "max": 14},
+            {"key": "note", "label": "보조 문구 (선택)", "default": "", "placeholder": "예) 평일 기준 · 2인 1박", "max": 24},
+        ],
+    },
+    {
+        "id": "checklist3", "icon": "✅", "label": "3가지 체크리스트",
+        "desc": "체크 포인트 3가지를 카드로 정리",
+        "fields": [
+            {"key": "title", "label": "제목", "default": "체크포인트 3", "placeholder": "예) 예약 전 체크 3", "max": 22},
+            {"key": "item1", "label": "항목 1", "default": "실내 온수풀", "placeholder": "예) 실내 온수풀", "max": 24},
+            {"key": "item2", "label": "항목 2", "default": "조식 포함", "placeholder": "예) 조식 포함", "max": 24},
+            {"key": "item3", "label": "항목 3", "default": "오션뷰 테라스", "placeholder": "예) 오션뷰 테라스", "max": 24},
+        ],
+    },
+    {
+        "id": "rating_badge", "icon": "⭐", "label": "별점 배지",
+        "desc": "★ 별점과 리뷰 수를 배지로 표시",
+        "fields": [
+            {"key": "score", "label": "별점 (0~5)", "default": "4.9", "placeholder": "예) 4.9", "max": 4},
+            {"key": "label", "label": "라벨", "default": "리뷰 2,300개", "placeholder": "예) 리뷰 2,300개", "max": 24},
+        ],
+    },
+    {
+        "id": "location_card", "icon": "📍", "label": "위치 공개 카드",
+        "desc": "위치를 공개하는 밝은 카드",
+        "fields": [
+            {"key": "place", "label": "위치", "default": "여수 돌산", "placeholder": "예) 여수 돌산", "max": 20},
+            {"key": "detail", "label": "상세 (선택)", "default": "차로 5분 · 오션뷰", "placeholder": "예) 차로 5분 · 오션뷰", "max": 28},
+        ],
+    },
+    {
+        "id": "prebooking_tip", "icon": "⚠️", "label": "예약 전 팁 배지",
+        "desc": "예약 전에 꼭 확인할 팁을 경고 배지로",
+        "fields": [
+            {"key": "title", "label": "라벨", "default": "예약 전 팁", "placeholder": "예) 예약 전 팁", "max": 14},
+            {"key": "text", "label": "내용", "default": "주말엔 조기 마감!", "placeholder": "예) 주말엔 조기 마감!", "max": 28},
+        ],
+    },
+]
+GRAPHIC_TEMPLATE_IDS: list[str] = [g["id"] for g in GRAPHIC_TEMPLATES]
+GRAPHIC_POS_Y: dict[str, int] = {
+    "price_stamp": 500, "checklist3": 460, "rating_badge": 490,
+    "location_card": 490, "prebooking_tip": 470,
+}
+
+
+def graphic_template(tid: str | None) -> dict[str, Any]:
+    for g in GRAPHIC_TEMPLATES:
+        if g["id"] == tid:
+            return g
+    return GRAPHIC_TEMPLATES[0]
+
+
+def graphic_defaults(tid: str | None) -> dict[str, str]:
+    t = graphic_template(tid)
+    return {f["key"]: str(f.get("default") or "") for f in t["fields"]}
+
+
+def _wrap_to_width(text: str, draw: ImageDraw.ImageDraw, font: ImageFont.FreeTypeFont,
+                   max_w: int, stroke: int = 0) -> list[str]:
+    text = re.sub(r"\s+", " ", str(text or "").strip())
+    if not text:
+        return []
+    if draw.textlength(text, font=font) + stroke * 2 <= max_w:
+        return [text]
+    words = text.split(" ")
+    lines: list[str] = []
+    cur = ""
+    for w in words:
+        cand = w if not cur else f"{cur} {w}"
+        if draw.textlength(cand, font=font) + stroke * 2 <= max_w:
+            cur = cand
+        else:
+            if cur:
+                lines.append(cur)
+            # 단어 하나가 너무 길면 글자 단위로 쪼갠다
+            while draw.textlength(w, font=font) + stroke * 2 > max_w and len(w) > 1:
+                cut = len(w)
+                while cut > 1 and draw.textlength(w[:cut], font=font) + stroke * 2 > max_w:
+                    cut -= 1
+                lines.append(w[:cut])
+                w = w[cut:]
+            cur = w
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def _fit_font(text: str, draw: ImageDraw.ImageDraw, max_w: int, sizes: list[int], scale: int = 1,
+              stroke: int = 0) -> tuple[ImageFont.FreeTypeFont, int]:
+    for sz in sizes:
+        f = load_font(sz * scale)
+        if draw.textlength(text, font=f) + stroke * 2 * scale <= max_w * scale:
+            return f, sz
+    return load_font(sizes[-1] * scale), sizes[-1]
+
+
+def _draw_centered(draw: ImageDraw.ImageDraw, box: tuple[float, float, float, float], text: str,
+                   font: ImageFont.FreeTypeFont, fill: tuple[int, int, int, int], stroke: int = 0,
+                   stroke_fill: tuple[int, int, int, int] | None = None) -> None:
+    x0, y0, x1, y1 = box
+    bb = draw.textbbox((0, 0), text, font=font, stroke_width=stroke)
+    tw, th = bb[2] - bb[0], bb[3] - bb[1]
+    tx = (x0 + x1 - tw) / 2 - bb[0]
+    ty = (y0 + y1 - th) / 2 - bb[1]
+    draw.text((tx, ty), text, font=font, fill=fill, stroke_width=stroke, stroke_fill=stroke_fill)
+
+
+def _render_price_stamp(fields: dict[str, str]) -> Image.Image:
+    W, s = config.VIDEO_W, 2
+    H = 250
+    img = Image.new("RGBA", (W * s, H * s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    # 카드 본체
+    d.rounded_rectangle([64 * s, 18 * s, (W - 64) * s, (H - 18) * s], radius=34 * s,
+                        fill=(12, 14, 24, 228), outline=(255, 255, 255, 70), width=2 * s)
+    original = fields.get("original") or "25만원"
+    sale = fields.get("sale") or "12만원"
+    note = fields.get("note") or ""
+    # 왼쪽: 정가 + 취소선
+    lx0, lx1 = 96 * s, 450 * s
+    d.text((lx0, 44 * s), "정가", font=load_font(34 * s), fill=(190, 196, 208, 255))
+    f_orig, _ = _fit_font(original, d, 340, [58, 52, 46, 40, 34], scale=s)
+    oy = 104 * s
+    d.text((lx0, oy), original, font=f_orig, fill=(198, 204, 216, 255))
+    ow = d.textlength(original, font=f_orig)
+    d.line([(lx0 - 6 * s, oy + int(58 * s * 0.60)), (lx0 + ow + 6 * s, oy + int(58 * s * 0.60))],
+           fill=(255, 107, 74, 255), width=6 * s)
+    if note:
+        f_note, _ = _fit_font(note, d, 360, [30, 27, 24], scale=s)
+        d.text((lx0, 188 * s), note, font=f_note, fill=(255, 230, 0, 255))
+    # 화살표
+    _draw_centered(d, (lx1 - 20 * s, 70 * s, lx1 + 86 * s, 170 * s), "→", load_font(72 * s),
+                   (255, 230, 0, 255), stroke=2 * s, stroke_fill=(0, 0, 0, 255))
+    # 오른쪽: 특가 스탬프
+    sx0, sx1 = 560 * s, (W - 92) * s
+    d.rounded_rectangle([sx0, 42 * s, sx1, 208 * s], radius=26 * s, fill=(255, 77, 79, 255),
+                        outline=(255, 255, 255, 255), width=4 * s)
+    d.rounded_rectangle([sx0 + 12 * s, 54 * s, sx1 - 12 * s, 196 * s], radius=18 * s,
+                        outline=(255, 255, 255, 170), width=2 * s)
+    f_lab = load_font(32 * s)
+    d.text((sx0 + 28 * s, 60 * s), "특가", font=f_lab, fill=(255, 255, 255, 255))
+    f_sale, _ = _fit_font(sale, d, 320, [78, 70, 62, 54, 46], scale=s)
+    _draw_centered(d, (sx0 + 10 * s, 92 * s, sx1 - 10 * s, 184 * s), sale, f_sale, (255, 255, 255, 255),
+                   stroke=2 * s, stroke_fill=(120, 20, 20, 255))
+    return img.resize((W, H), Image.LANCZOS)
+
+
+def _render_checklist3(fields: dict[str, str]) -> Image.Image:
+    W, s = config.VIDEO_W, 2
+    title = fields.get("title") or "체크포인트 3"
+    items = [fields.get("item1") or "", fields.get("item2") or "", fields.get("item3") or ""]
+    row_h, head_h, pad = 78, 106, 28
+    H = head_h + row_h * 3 + pad * 2 + 18
+    img = Image.new("RGBA", (W * s, H * s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([70 * s, 12 * s, (W - 70) * s, (H - 12) * s], radius=34 * s,
+                        fill=(10, 14, 24, 228), outline=(255, 255, 255, 65), width=2 * s)
+    f_title, _ = _fit_font(title, d, 820, [46, 42, 38, 34], scale=s)
+    d.rounded_rectangle([104 * s, 44 * s, 148 * s, 88 * s], radius=10 * s, fill=(255, 107, 74, 255))
+    _draw_centered(d, (104 * s, 44 * s, 148 * s, 88 * s), "✓", load_font(34 * s), (255, 255, 255, 255))
+    d.text((168 * s, 42 * s), title, font=f_title, fill=(255, 230, 0, 255),
+           stroke_width=2 * s, stroke_fill=(0, 0, 0, 255))
+    y = head_h + pad - 8
+    for i, it in enumerate(items):
+        if not it:
+            continue
+        cy = y + i * row_h
+        d.ellipse([112 * s, (cy + 10) * s, 156 * s, (cy + 54) * s], fill=(255, 230, 0, 255))
+        _draw_centered(d, (112 * s, (cy + 10) * s, 156 * s, (cy + 54) * s), str(i + 1),
+                       load_font(30 * s), (16, 16, 22, 255))
+        f_it, _ = _fit_font(it, d, 780, [44, 40, 36, 32], scale=s)
+        d.text((182 * s, (cy + 8) * s), it, font=f_it, fill=(255, 255, 255, 255),
+               stroke_width=2 * s, stroke_fill=(0, 0, 0, 255))
+    return img.resize((W, H), Image.LANCZOS)
+
+
+def _render_rating_badge(fields: dict[str, str]) -> Image.Image:
+    W, s = config.VIDEO_W, 2
+    H = 184
+    img = Image.new("RGBA", (W * s, H * s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([120 * s, 16 * s, (W - 120) * s, (H - 16) * s], radius=66 * s,
+                        fill=(12, 14, 24, 232), outline=(255, 213, 74, 220), width=3 * s)
+    try:
+        score = float(str(fields.get("score") or "4.9").replace(",", "."))
+    except ValueError:
+        score = 4.9
+    score = min(max(score, 0.0), 5.0)
+    score_txt = f"{score:.1f}"
+    f_score = load_font(82 * s)
+    d.text((166 * s, 40 * s), score_txt, font=f_score, fill=(255, 230, 0, 255),
+           stroke_width=3 * s, stroke_fill=(0, 0, 0, 255))
+    # 별 5개 (채워진 비율만큼 금색)
+    star_x = 356 * s
+    star_y = 28 * s
+    for i in range(5):
+        cx = star_x + i * 62 * s
+        full = score >= i + 0.75
+        half = (not full) and score >= i + 0.25
+        col = (255, 213, 74, 255) if full else ((255, 213, 74, 140) if half else (95, 100, 112, 255))
+        _draw_centered(d, (cx, star_y, cx + 58 * s, star_y + 58 * s), "★", load_font(54 * s), col)
+    label = fields.get("label") or ""
+    if label:
+        f_lab, _ = _fit_font(label, d, 760, [34, 30, 27], scale=s)
+        bb = d.textbbox((0, 0), label, font=f_lab)
+        d.text(((W * s - (bb[2] - bb[0])) / 2 - bb[0], 104 * s), label, font=f_lab, fill=(240, 244, 250, 255))
+    return img.resize((W, H), Image.LANCZOS)
+
+
+def _render_location_card(fields: dict[str, str]) -> Image.Image:
+    W, s = config.VIDEO_W, 2
+    H = 220
+    img = Image.new("RGBA", (W * s, H * s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([90 * s, 16 * s, (W - 90) * s, (H - 16) * s], radius=32 * s,
+                        fill=(250, 252, 255, 240), outline=(255, 107, 74, 255), width=4 * s)
+    d.rounded_rectangle([112 * s, 48 * s, 126 * s, (H - 48) * s], radius=7 * s, fill=(255, 107, 74, 255))
+    # 핀 아이콘 (이모지 대신 벡터로 그려 폰트 누락 방지)
+    px, py = 186 * s, 60 * s
+    d.ellipse([px - 15 * s, py - 15 * s, px + 15 * s, py + 15 * s], fill=(232, 76, 52, 255))
+    d.polygon([(px - 9 * s, py + 8 * s), (px + 9 * s, py + 8 * s), (px, py + 24 * s)], fill=(232, 76, 52, 255))
+    d.ellipse([px - 6 * s, py - 6 * s, px + 6 * s, py + 6 * s], fill=(250, 252, 255, 255))
+    d.text((214 * s, 42 * s), "위치 공개", font=load_font(32 * s), fill=(232, 76, 52, 255))
+    place = fields.get("place") or "여수 돌산"
+    f_place, _ = _fit_font(place, d, 740, [68, 60, 52, 46], scale=s)
+    d.text((152 * s, 86 * s), place, font=f_place, fill=(14, 23, 38, 255))
+    detail = fields.get("detail") or ""
+    if detail:
+        f_det, _ = _fit_font(detail, d, 740, [34, 30, 27], scale=s)
+        d.text((152 * s, 162 * s), detail, font=f_det, fill=(66, 78, 96, 255))
+    return img.resize((W, H), Image.LANCZOS)
+
+
+def _render_prebooking_tip(fields: dict[str, str]) -> Image.Image:
+    W, s = config.VIDEO_W, 2
+    H = 164
+    img = Image.new("RGBA", (W * s, H * s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([80 * s, 16 * s, (W - 80) * s, (H - 16) * s], radius=30 * s,
+                        fill=(16, 14, 10, 235), outline=(255, 213, 74, 255), width=4 * s)
+    d.ellipse([108 * s, 42 * s, 186 * s, 120 * s], fill=(255, 213, 74, 255))
+    _draw_centered(d, (108 * s, 42 * s, 186 * s, 120 * s), "!", load_font(64 * s), (20, 16, 8, 255))
+    title = fields.get("title") or "예약 전 팁"
+    f_t = load_font(30 * s)
+    tw = d.textlength(title, font=f_t)
+    d.rounded_rectangle([210 * s, 28 * s, 210 * s + tw + 36 * s, 72 * s], radius=22 * s, fill=(255, 213, 74, 255))
+    d.text((228 * s, 32 * s), title, font=f_t, fill=(20, 16, 8, 255))
+    text = fields.get("text") or "주말엔 조기 마감!"
+    f_tx, _ = _fit_font(text, d, 760, [48, 42, 36, 32], scale=s)
+    d.text((212 * s, 86 * s), text, font=f_tx, fill=(255, 255, 255, 255),
+           stroke_width=2 * s, stroke_fill=(0, 0, 0, 255))
+    return img.resize((W, H), Image.LANCZOS)
+
+
+def ensure_graphic_overlay(project_dir: Path, template: str, fields: dict[str, str] | None = None) -> dict[str, Any]:
+    """정보 그래픽 오버레이 PNG를 생성·캐시한다. 반환: {path, width, height, y, template, fields}."""
+    tid = template if template in GRAPHIC_TEMPLATE_IDS else GRAPHIC_TEMPLATE_IDS[0]
+    tmpl = graphic_template(tid)
+    merged = graphic_defaults(tid)
+    for f in tmpl["fields"]:
+        k = f["key"]
+        v = str((fields or {}).get(k, merged.get(k, "")) or "").strip()
+        merged[k] = re.sub(r"\s+", " ", v)[: int(f.get("max") or 30)]
+    key = hashlib.md5(("v160|" + tid + "|" + repr(sorted(merged.items()))).encode("utf-8")).hexdigest()[:10]
+    out = project_dir / "output" / f"graphic_{tid}_{key}.png"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if not out.exists():
+        renderer = {
+            "price_stamp": _render_price_stamp,
+            "checklist3": _render_checklist3,
+            "rating_badge": _render_rating_badge,
+            "location_card": _render_location_card,
+            "prebooking_tip": _render_prebooking_tip,
+        }[tid]
+        img = renderer(merged)
+        img.save(out)
+    with Image.open(out) as im:
+        w, h = im.size
+    return {"path": str(out), "width": w, "height": h, "y": int(GRAPHIC_POS_Y.get(tid, 480)),
+            "template": tid, "fields": merged}

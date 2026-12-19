@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 import shutil
 import time
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +46,7 @@ def _resolve_bgm(project_dir: Path, tts: dict[str, Any], log: list[str]) -> tupl
     """프로젝트 BGM 설정 → 실제 파일 경로. 내장 BGM 은 필요 시 ffmpeg 로 생성·캐시한다."""
     bgm = tts.get("bgm") or {}
     kind = str(bgm.get("kind") or "none")
-    if kind in ("wave", "lofi"):
+    if kind in config.BGM_BUILTIN_IDS:
         try:
             return tts_engine.ensure_builtin_bgm(kind), kind
         except Exception as exc:  # noqa: BLE001
@@ -62,7 +63,8 @@ def _resolve_bgm(project_dir: Path, tts: dict[str, Any], log: list[str]) -> tupl
 
 def compose_final(project: dict[str, Any], project_dir: Path, *, burn_subtitles: bool = True,
                   show_ad: bool = True, show_hint_tags: bool = True,
-                  show_progress: bool = True, show_whoosh: bool = True) -> dict[str, Any]:
+                  show_progress: bool = True, show_whoosh: bool = True,
+                  sfx_kind: str | None = None) -> dict[str, Any]:
     started = time.time()
     photos = selected_photos(project)
     if not photos:
@@ -82,10 +84,22 @@ def compose_final(project: dict[str, Any], project_dir: Path, *, burn_subtitles:
     pacing = video_info.get("pacing") if video_info.get("pacing") in video_engine.PACINGS else config.DEFAULT_PACING
     color_grade = (video_info.get("color_grade")
                    if video_info.get("color_grade") in video_engine.COLOR_GRADES else config.DEFAULT_COLOR_GRADE)
+    project_keep_audio = bool(video_info.get("keep_clip_audio", False))
+    # v1.6.0 전환 SFX 종류: 요청값 > 프로젝트 설정 > 기본(whoosh). show_whoosh=False 이고 sfx_kind 미지정이면 없음
+    if sfx_kind in config.SFX_IDS:
+        sfx_choice = str(sfx_kind)
+    else:
+        vid_sfx = str(video_info.get("sfx_kind") or "")
+        sfx_choice = vid_sfx if vid_sfx in config.SFX_IDS else config.DEFAULT_SFX
+        if not show_whoosh:
+            sfx_choice = "none"
 
     script = project.get("script") or {}
-    hook_text = str(script.get("hook_title") or "").strip()[:config.HOOK_TITLE_MAX]
-    hook_sub = str(script.get("hook_sub") or "").strip()[:config.HOOK_SUB_MAX]
+    language = str(script.get("language") or config.DEFAULT_LANGUAGE)
+    if language not in config.LANGUAGE_IDS:
+        language = config.DEFAULT_LANGUAGE
+    hook_text = str(script.get("hook_title") or "").strip()[:config.hook_title_max(language)]
+    hook_sub = str(script.get("hook_sub") or "").strip()[:config.hook_sub_max(language)]
     hook_style = (script.get("hook_style")
                   if script.get("hook_style") in overlays.HOOK_BANNER_STYLES else config.DEFAULT_HOOK_STYLE)
     hook_enabled = bool(script.get("hook_title_enabled", True)) and bool(hook_text)
@@ -130,10 +144,23 @@ def compose_final(project: dict[str, Any], project_dir: Path, *, burn_subtitles:
             out = project_dir / "clips" / f"clip_{i + 1:02d}.mp4"
             c = video_engine.render_clip(project_dir, ph, out, duration=plan_durs[i], index=i,
                                          log=render_log, color_grade=color_grade,
-                                         punch=(punch_first and i == 0))
+                                         punch=(punch_first and i == 0),
+                                         project_keep_audio=project_keep_audio)
             clip_files.append(out)
             paid_flags.append(False)
             actual_durs.append(float(c.get("duration") or plan_durs[i]))
+
+    # v1.6.0 클립 원음 유지 — 컷별 클립에 오디오 스트림이 있고 원음 유지 설정이면 믹싱한다
+    clip_audio_flags: list[bool] = []
+    for i, ph in enumerate(photos):
+        want = video_engine.clip_keep_audio(ph, project_keep_audio)
+        has_a = False
+        if want:
+            try:
+                has_a = bool(probe_media(clip_files[i]).get("has_audio"))
+            except Exception:  # noqa: BLE001
+                has_a = False
+        clip_audio_flags.append(bool(want and has_a))
 
     if sync:
         clip_durs = plan_durs
@@ -188,10 +215,71 @@ def compose_final(project: dict[str, Any], project_dir: Path, *, burn_subtitles:
     banner_info: dict[str, Any] | None = None
     if hook_enabled:
         try:
-            banner_info = overlays.ensure_hook_banner(project_dir, hook_text, hook_style, sub_text=hook_sub)
+            banner_info = overlays.ensure_hook_banner(project_dir, hook_text, hook_style,
+                                                       sub_text=hook_sub,
+                                                       title_max=config.hook_title_max(language),
+                                                       sub_max=config.hook_sub_max(language))
         except Exception as exc:  # noqa: BLE001
             render_log.append(f"hook banner failed: {exc}")
             banner_info = None
+
+    # v1.6.0 정보 그래픽 오버레이 5종 — 특정 컷 또는 전체 구간에 얹는다
+    graphic_events: list[dict[str, Any]] = []
+    raw_items = ((project.get("graphics") or {}).get("items") or []) if isinstance(project.get("graphics"), dict) else []
+    photo_index = {ph.get("id"): i for i, ph in enumerate(photos)}
+    for gi, item in enumerate(raw_items):
+        if not isinstance(item, dict) or item.get("enabled") is False:
+            continue
+        tmpl = str(item.get("template") or "")
+        if tmpl not in overlays.GRAPHIC_TEMPLATE_IDS:
+            continue
+        target = str(item.get("target") or "all")
+        if target and target != "all":
+            if target not in photo_index:
+                continue
+            ci = photo_index[target]
+            st = 0.05 if ci == 0 else starts[ci] + x + 0.02
+            en_t = (total - 0.05) if ci == n - 1 else starts[ci] + clip_durs[ci] - x - 0.02
+            if en_t <= st + 0.1:
+                en_t = max(starts[ci] + clip_durs[ci] - 0.05, st + 0.2)
+        else:
+            st, en_t = 0.35, max(total - 0.15, 0.6)
+        try:
+            ginfo = overlays.ensure_graphic_overlay(project_dir, tmpl, item.get("fields") or {})
+        except Exception as exc:  # noqa: BLE001
+            render_log.append(f"graphic overlay ({tmpl}) failed: {exc}")
+            continue
+        graphic_events.append({"index": len(graphic_events), "template": tmpl, "target": target,
+                               "start": round(st, 3), "end": round(en_t, 3),
+                               "y": int(ginfo["y"]), "path": ginfo["path"],
+                               "width": ginfo["width"], "height": ginfo["height"], "fields": ginfo["fields"]})
+    # 같은 시간대에 겹치는 그래픽은 세로로 쌓아 서로 가리지 않게 한다 (자막 영역 1400px 위까지만)
+    _placed: list[dict[str, float]] = []
+
+    def _g_overlap(y: int, h: int, st: float, en_t: float) -> bool:
+        for pl in _placed:
+            if st < pl["end"] and pl["start"] < en_t:
+                if y < pl["y"] + pl["h"] + 10 and pl["y"] < y + h + 10:
+                    return True
+        return False
+
+    for ge in graphic_events:
+        gh = int(ge["height"])
+        y_top, y_limit = 448, max(448, 1400 - gh)
+        chosen = None
+        for y in range(min(max(int(ge["y"]), y_top), y_limit), y_limit + 1, 10):
+            if not _g_overlap(y, gh, ge["start"], ge["end"]):
+                chosen = y
+                break
+        if chosen is None:
+            for y in range(y_top, y_limit + 1, 10):
+                if not _g_overlap(y, gh, ge["start"], ge["end"]):
+                    chosen = y
+                    break
+        if chosen is None:
+            chosen = min(max(int(ge["y"]), y_top), y_limit)
+        ge["y"] = int(chosen)
+        _placed.append({"start": float(ge["start"]), "end": float(ge["end"]), "y": float(chosen), "h": float(gh)})
     bgm_path, bgm_kind = _resolve_bgm(project_dir, tts, render_log)
     try:
         bgm_volume_db = float((tts.get("bgm") or {}).get("volume_db", config.BGM_VOLUME_DB))
@@ -234,17 +322,32 @@ def compose_final(project: dict[str, Any], project_dir: Path, *, burn_subtitles:
         inputs += ["-f", "lavfi", "-i",
                    f"color=c={config.PROGRESS_BAR_COLOR}:s={config.VIDEO_W}x{config.PROGRESS_BAR_HEIGHT}"
                    f":r={config.FPS}:d={total:.3f}"]
-    # v1.3.0 컷 전환 Soft Whoosh 효과음 (data/cache/sfx/whoosh.wav · 0.25초 · -22dB)
+    # v1.6.0 정보 그래픽 오버레이 입력 — 표시 구간만큼만(itsoffset=start · t=dur) 디코딩해 메모리 폭증을 막는다
+    for ge in graphic_events:
+        ge["idx"] = idx
+        idx += 1
+        dur = max(float(ge["end"]) - float(ge["start"]), 0.2)
+        inputs += ["-loop", "1", "-framerate", str(config.FPS), "-t", f"{dur:.3f}",
+                   "-itsoffset", f"{float(ge['start']):.3f}", "-i", ge["path"]]
+    # 전환 효과음 SFX (whoosh · pop · ding · click — 없음이면 생략)
     whoosh_idx = None
-    if show_whoosh and n > 1:
+    if sfx_choice != "none" and n > 1:
         try:
-            whoosh_path = tts_engine.ensure_whoosh_sfx()
+            sfx_path = tts_engine.ensure_sfx(sfx_choice)
             whoosh_idx = idx
             idx += 1
-            inputs += ["-i", str(whoosh_path)]
+            inputs += ["-i", str(sfx_path)]
         except Exception as exc:  # noqa: BLE001
-            render_log.append(f"whoosh sfx failed: {exc}")
+            render_log.append(f"sfx ({sfx_choice}) failed: {exc}")
             whoosh_idx = None
+
+    # v1.6.0 메모리 안정화 — 다수 입력(클립 7개 + 오버레이 PNG들)의 디코더 스레드를 1로 묶어 저사양 PC에서도 OOM 없이 합성
+    _th_inputs: list[str] = []
+    for _tok in inputs:
+        if _tok == "-i":
+            _th_inputs += ["-threads", "1"]
+        _th_inputs.append(_tok)
+    inputs = _th_inputs
 
     # 4) ffmpeg 필터 그래프 구성 (전환 목록·부스터 옵션을 바꿔 재시도할 수 있게 함수로 만든다)
     def build_filter(tr_list: list[str], use_progress: bool = True,
@@ -300,6 +403,15 @@ def compose_final(project: dict[str, Any], project_dir: Path, *, burn_subtitles:
                 f"[{cur}][{badge_idx}:v]overlay=x=W-w-{config.AD_BADGE_MARGIN_X}:y={config.AD_BADGE_Y}:format=auto[oad]"
             )
             cur = "oad"
+        # v1.6.0 정보 그래픽 오버레이 — 지정 구간에만 표시
+        for ge in graphic_events:
+            gidx = ge["idx"]
+            out_lbl = f"ogr{ge['index']}"
+            parts.append(
+                f"[{cur}][{gidx}:v]overlay=x=(W-w)/2:y={int(ge['y'])}"
+                f":enable='between(t,{ge['start']:.3f},{ge['end']:.3f})':eof_action=pass:format=auto[{out_lbl}]"
+            )
+            cur = out_lbl
         if prog_idx is not None and use_progress:
             pr, pg, pb = config.PROGRESS_BAR_RGB
             bar_h = config.PROGRESS_BAR_HEIGHT
@@ -339,6 +451,22 @@ def compose_final(project: dict[str, Any], project_dir: Path, *, burn_subtitles:
                 for j, ms in enumerate(pos_ms):
                     parts.append(f"[ws{j}]adelay={ms}|{ms},volume={whoosh_linear:.5f}[wh{j}]")
                     mix_labels.append(f"wh{j}")
+        # v1.6.0 클립 원음 유지 — 클립 오디오를 -10dB 덕킹해 내레이션·BGM과 믹싱
+        if clip_audio_flags and any(clip_audio_flags):
+            duck_linear = 10 ** (config.CLIP_AUDIO_DUCK_DB / 20.0)
+            for i, has_a in enumerate(clip_audio_flags):
+                if not has_a:
+                    continue
+                st_ms = int(round(max(starts[i], 0.0) * 1000))
+                fade_st = max(starts[i] + clip_durs[i] - 0.30, starts[i])
+                parts.append(
+                    f"[{i}:a]aresample={config.AUDIO_RATE},"
+                    "aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                    f"atrim=0:{clip_durs[i]:.4f},asetpts=PTS-STARTPTS,"
+                    f"volume={duck_linear:.5f},adelay={st_ms}|{st_ms},"
+                    f"afade=t=out:st={fade_st:.3f}:d=0.30[ca{i}]"
+                )
+                mix_labels.append(f"ca{i}")
         if len(mix_labels) == 1:
             parts.append("[voicea]alimiter=limit=0.95:level=false[aout]")
         else:
@@ -390,6 +518,15 @@ def compose_final(project: dict[str, Any], project_dir: Path, *, burn_subtitles:
         raise ComposeError(f"최종 합성에 실패했습니다: {last_err}") from last_err
     final_tmp.replace(final_path)
 
+    # v1.6.0 커버 썸네일 PNG 자동 추출 (오프닝 훅 배너가 보이는 시점)
+    cover_rel = ""
+    try:
+        cover_at = min(max(total * 0.12, 0.7), 1.5)
+        cover_path = ensure_cover(project_dir, final_path, at=cover_at)
+        cover_rel = str(cover_path.relative_to(project_dir)).replace("\\", "/")
+    except Exception as exc:  # noqa: BLE001
+        render_log.append(f"cover extract failed: {exc}")
+
     info = probe_media(final_path)
     # 이번 합성에 쓴 클립 길이를 프로젝트에 반영
     for i, ph in enumerate(photos):
@@ -421,13 +558,28 @@ def compose_final(project: dict[str, Any], project_dir: Path, *, burn_subtitles:
         "hook_style": hook_style if banner_info else "",
         "bgm_kind": bgm_kind if bgm_path is not None else "none",
         "bgm_volume_db": bgm_volume_db if bgm_path is not None else None,
+        "bgm_bpm": (tts_engine.audio_analysis.bgm_effective_bpm(tts.get("bgm") if isinstance(tts.get("bgm"), dict) else {})
+                    if bgm_path is not None else 0.0),
         "burn_subtitles": use_ass,
+        "subtitle_style": tts.get("subtitle_style") or subtitles.DEFAULT_SUBTITLE_STYLE,
+        "karaoke": bool(tts.get("karaoke", True)),
+        "language": language,
+        "beat_snap": tts.get("beat_snap") or {"enabled": False, "applied": False},
         "show_ad": bool(badge_path is not None),
         "show_progress": progress_applied,
         "progress_bar": (f"coral_top_{config.PROGRESS_BAR_HEIGHT}px" if progress_applied else ""),
+        "sfx_kind": sfx_choice if whoosh_applied else "none",
         "sfx_whoosh": whoosh_applied,
         "sfx_whoosh_db": (config.WHOOSH_VOLUME_DB if whoosh_applied else None),
         "sfx_whoosh_cues": (n - 1 if whoosh_applied else 0),
+        "clip_audio": {
+            "project_setting": project_keep_audio,
+            "clips": [i + 1 for i, fl in enumerate(clip_audio_flags) if fl],
+            "duck_db": config.CLIP_AUDIO_DUCK_DB,
+        },
+        "graphics": [{"template": g["template"], "target": g["target"],
+                      "start": g["start"], "end": g["end"], "fields": g["fields"]} for g in graphic_events],
+        "cover": cover_rel,
         "cue_count": len(cues),
         "render_seconds": round(time.time() - started, 1),
         "created_at": now_iso(),
@@ -435,3 +587,127 @@ def compose_final(project: dict[str, Any], project_dir: Path, *, burn_subtitles:
     }
     project["final"] = meta
     return meta
+
+
+# --------------------------------------------------------------------------- #
+# v1.6.0 커버 썸네일 PNG + 업로드 메타데이터 묶음 ZIP
+# --------------------------------------------------------------------------- #
+def ensure_cover(project_dir: Path, final_path: Path | None = None, at: float = 1.0) -> Path:
+    """완성 MP4에서 커버 썸네일 PNG(1080×1920)를 추출한다 → output/cover.png."""
+    if final_path is None:
+        final_path = project_dir / "output" / "final.mp4"
+    if not final_path.exists():
+        raise ComposeError("완성본이 아직 없습니다. 먼저 [최종 영상 합성]을 실행해 주세요.")
+    out = project_dir / "output" / "cover.png"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = project_dir / "output" / "cover.tmp.png"
+    run_ffmpeg(["-y", "-ss", f"{max(float(at), 0.0):.3f}", "-i", str(final_path),
+                "-frames:v", "1", "-vf", f"scale={config.VIDEO_W}:{config.VIDEO_H}:flags=lanczos", str(tmp)], timeout=60)
+    tmp.replace(out)
+    return out
+
+
+def build_metadata_text(project: dict[str, Any]) -> str:
+    """업로드용 metadata.txt — 제목·훅·대본·해시태그·플랫폼별 캡션·설정 요약."""
+    script = project.get("script") or {}
+    tts = project.get("tts") or {}
+    final = project.get("final") or {}
+    analysis = project.get("analysis") or {}
+    lang = str(script.get("language") or config.DEFAULT_LANGUAGE)
+    lang_meta = config.language_meta(lang)
+    fmt = script_engine_meta(script.get("format_template"))
+    hook_style = script_engine_hook_meta(script.get("hook_style"))
+    bgm = tts.get("bgm") if isinstance(tts.get("bgm"), dict) else {}
+    bgm_kind = str(bgm.get("kind") or "none")
+    bgm_meta = tts_engine.bgm_preset(bgm_kind) or {}
+    bpm = tts_engine.audio_analysis.bgm_effective_bpm(bgm) if bgm_kind != "none" else 0.0
+    lines = [str(ln.get("text") or "").replace("**", "") for ln in (script.get("lines") or [])]
+    lines = [ln.strip() for ln in lines if ln.strip()]
+    hashtags = [str(t) for t in (script.get("hashtags") or []) if str(t).strip()]
+    out: list[str] = []
+    out.append(f"🎬 {project.get('title') or 'AI 여행 쇼츠'} — 업로드 패키지 메타데이터")
+    out.append("=" * 56)
+    out.append(f"영상 길이: {float(final.get('duration') or 0):.1f}초 · {int(final.get('width') or config.VIDEO_W)}×{int(final.get('height') or config.VIDEO_H)} · {final.get('fps') or config.FPS}fps")
+    out.append(f"언어: {lang_meta['label']} ({lang_meta['short']}) · 자막 스타일: {subtitles.subtitle_style_meta(tts.get('subtitle_style'))['label']} · 카라오케: {'ON' if tts.get('karaoke', True) else 'OFF'}")
+    out.append(f"포맷 템플릿: {fmt.get('label', '-')} · 훅 스타일: {hook_style.get('label', '-')}")
+    out.append(f"오프닝 훅: {script.get('hook_title') or '-'} / {script.get('hook_sub') or '-'}")
+    if bgm_kind != "none":
+        out.append(f"BGM: {bgm_meta.get('label') or bgm_kind}" + (f" · {bpm:.0f} BPM" if bpm > 0 else "")
+                   + (f" · {bgm_meta.get('mood')}" if bgm_meta.get('mood') else ""))
+    bs = tts.get("beat_snap") or {}
+    if bs.get("applied"):
+        out.append(f"비트 스냅: ON · {bs.get('bpm')} BPM · {bs.get('beats')}박 경계")
+    sfx = final.get("sfx_kind") or video_info_sfx(project)
+    out.append(f"전환 효과음: {sfx} · 컷 포인트 태그: {'ON' if final.get('show_hint_tags') else 'OFF'}")
+    if (final.get("graphics") or []):
+        names = [overlays.graphic_template(g.get("template"))["label"] for g in final["graphics"]]
+        out.append("정보 그래픽: " + ", ".join(names))
+    if (analysis.get("title") or "").strip():
+        out.append(f"소재 숙소(참고): {analysis.get('title')}")
+    out.append("")
+    out.append("[오프닝 훅]")
+    out.append(f"메인: {script.get('hook_title') or '-'}")
+    out.append(f"서브: {script.get('hook_sub') or '-'}")
+    out.append("")
+    out.append("[대본]")
+    out.extend(lines or ["(대본 없음)"])
+    out.append("")
+    out.append("[해시태그]")
+    out.append(" ".join(hashtags) if hashtags else "(없음)")
+    out.append("")
+    caps = script.get("captions") if isinstance(script.get("captions"), dict) else {}
+    for key, label in (("instagram", "인스타그램 릴스"), ("tiktok", "틱톡"), ("shorts", "유튜브 쇼츠")):
+        c = caps.get(key) if isinstance(caps.get(key), dict) else {}
+        out.append(f"[{label}]")
+        out.append(str(c.get("caption") or "").strip() or "(캡션 없음)")
+        tags = " ".join(str(t) for t in (c.get("hashtags") or []) if str(t).strip())
+        if tags:
+            out.append(tags)
+        out.append("")
+    out.append("[업로드 체크리스트]")
+    out.append("- cover.png 를 썸네일로 지정하세요 (1080×1920)")
+    out.append("- 세로형 9:16 · 릴스/틱톡/쇼츠에 그대로 업로드")
+    out.append("- 대가성 광고 표시(광고 배지) 포함" if final.get("show_ad") else "- 광고 표시 없음")
+    return "\n".join(out).rstrip() + "\n"
+
+
+def script_engine_meta(fmt_id: str | None) -> dict[str, Any]:
+    from . import script_engine
+    for f in script_engine.FORMAT_TEMPLATES:
+        if f["id"] == fmt_id:
+            return f
+    return script_engine.FORMAT_TEMPLATES[0]
+
+
+def script_engine_hook_meta(style_id: str | None) -> dict[str, Any]:
+    from . import script_engine
+    return script_engine.hook_style_meta(style_id)
+
+
+def video_info_sfx(project: dict[str, Any]) -> str:
+    v = project.get("video") or {}
+    k = str(v.get("sfx_kind") or "")
+    return k if k in config.SFX_IDS else config.DEFAULT_SFX
+
+
+def build_upload_package(project: dict[str, Any], project_dir: Path) -> Path:
+    """업로드 패키지 ZIP — 완성 MP4 + 커버 PNG + metadata.txt."""
+    final = project.get("final") or {}
+    rel = final.get("file")
+    final_path = project_dir / rel if rel else project_dir / "output" / "final.mp4"
+    if not final_path.exists():
+        raise ComposeError("완성본이 아직 없습니다. 먼저 [최종 영상 합성]을 실행해 주세요.")
+    cover_path = project_dir / "output" / "cover.png"
+    if not cover_path.exists():
+        cover_path = ensure_cover(project_dir, final_path, at=min(max(float(final.get("duration") or 10) * 0.12, 0.7), 1.5))
+        final["cover"] = "output/cover.png"
+    title = re.sub(r"[^\w가-힣-]+", "_", str(project.get("title") or "shorts"))[:40] or "shorts"
+    out = project_dir / "output" / "upload_package.zip"
+    tmp = project_dir / "output" / "upload_package.tmp.zip"
+    meta_text = build_metadata_text(project)
+    with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        zf.write(final_path, arcname=f"{title}_shorts.mp4", compress_type=zipfile.ZIP_STORED)
+        zf.write(cover_path, arcname="cover.png", compress_type=zipfile.ZIP_STORED)
+        zf.writestr("metadata.txt", meta_text.encode("utf-8"))
+    tmp.replace(out)
+    return out

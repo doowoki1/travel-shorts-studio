@@ -48,6 +48,10 @@ def default_tts_settings() -> dict[str, Any]:
         "rate": float(s.get("default_rate", 1.2) or 1.2),
         "remove_silence": bool(s.get("remove_silence", True)),
         "max_chars": int(s.get("max_chars", 15) or 15),
+        "max_chars_effective": int(s.get("max_chars", 15) or 15),
+        "subtitle_style": "travelnote",
+        "karaoke": True,
+        "language": "ko",
         "audio_file": "",
         "duration": 0.0,
         "cues": [],
@@ -56,7 +60,9 @@ def default_tts_settings() -> dict[str, Any]:
         "line_times": [],
         "cut_timeline": [],
         "sync": False,
-        "bgm": {"kind": str(s.get("default_bgm") or "none"), "file": "", "volume_db": config.BGM_VOLUME_DB},
+        "beat_snap": {"enabled": False, "applied": False, "bpm": 0.0, "beats": 4, "grid": 0.0, "boundaries": []},
+        "bgm": {"kind": str(s.get("default_bgm") or "none"), "file": "", "volume_db": config.BGM_VOLUME_DB,
+                "bpm": 0.0, "bpm_auto": 0.0, "bpm_source": "", "bpm_confidence": 0.0},
     }
 
 
@@ -69,6 +75,11 @@ def default_video_settings() -> dict[str, Any]:
         "generated_at": "",
         "pacing": str(s.get("default_pacing") or config.DEFAULT_PACING),
         "color_grade": str(s.get("default_color_grade") or config.DEFAULT_COLOR_GRADE),
+        # v1.6.0
+        "snap_to_beat": False,
+        "snap_beats": int(config.SNAP_BEAT_DEFAULT),
+        "keep_clip_audio": False,
+        "sfx_kind": str(config.DEFAULT_SFX),
     }
 
 
@@ -84,7 +95,13 @@ def default_script_settings() -> dict[str, Any]:
         "hook_sub": "",
         "hook_title_enabled": True,
         "captions": {},
+        "language": "ko",
+        "format_template": "curiosity_gap",
     }
+
+
+def default_graphics_settings() -> dict[str, Any]:
+    return {"items": []}
 
 
 def new_project(title: str | None = None) -> dict[str, Any]:
@@ -112,6 +129,7 @@ def new_project(title: str | None = None) -> dict[str, Any]:
         "video": default_video_settings(),
         "script": default_script_settings(),
         "tts": default_tts_settings(),
+        "graphics": default_graphics_settings(),
         "final": None,
     }
     ensure_project_dirs(pid)
@@ -149,6 +167,7 @@ def load_project(pid: str) -> dict[str, Any] | None:
             "video": default_video_settings(),
             "script": default_script_settings(),
             "tts": default_tts_settings(),
+            "graphics": default_graphics_settings(),
         }
         for k, v in base.items():
             if k not in data or not isinstance(data.get(k), dict):
@@ -164,14 +183,26 @@ def load_project(pid: str) -> dict[str, Any] | None:
                                 cur.setdefault(bk, bv)
                             cur["kind"] = str(cur.get("kind") or "none")
                             cur["file"] = str(cur.get("file") or "")
+                            for fk in ("bpm", "bpm_auto", "bpm_confidence"):
+                                try:
+                                    cur[fk] = float(cur.get(fk) or 0.0)
+                                except (TypeError, ValueError):
+                                    cur[fk] = 0.0
+                            cur["bpm_source"] = str(cur.get("bpm_source") or "")
                             try:
                                 cur["volume_db"] = float(cur.get("volume_db", config.BGM_VOLUME_DB))
                             except (TypeError, ValueError):
                                 cur["volume_db"] = config.BGM_VOLUME_DB
                     elif kk == "captions" and not isinstance(data[k].get(kk), dict):
                         data[k][kk] = {}
+                    elif kk == "items" and not isinstance(data[k].get(kk), list):
+                        data[k][kk] = []
                     else:
                         data[k].setdefault(kk, vv)
+        if not isinstance(data.get("graphics"), dict):
+            data["graphics"] = default_graphics_settings()
+        if not isinstance(data["graphics"].get("items"), list):
+            data["graphics"]["items"] = []
         # 구버전 사진/대본 데이터 보정 (v1.2.0 필드)
         for ph in data.get("photos") or []:
             if isinstance(ph, dict):
@@ -189,6 +220,14 @@ def load_project(pid: str) -> dict[str, Any] | None:
                 ph.setdefault("flow_video_path", "")
                 ph.setdefault("flow_video_thumb", "")
                 ph.setdefault("flow_video_duration", 0.0)
+                # v1.6.0: 동영상 클립 속도·원음 유지·사진 화질 보강
+                try:
+                    ph["speed"] = float(min(max(float(ph.get("speed") or 1.0), 0.5), 2.0))
+                except (TypeError, ValueError):
+                    ph["speed"] = 1.0
+                if ph.get("clip_audio") not in ("", "keep", "mute"):
+                    ph["clip_audio"] = ""
+                ph["enhance"] = bool(ph.get("enhance"))
         for ln in (data.get("script") or {}).get("lines") or []:
             if isinstance(ln, dict):
                 ln.setdefault("photo_id", None)

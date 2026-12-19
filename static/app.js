@@ -49,9 +49,51 @@
     { id: 'film', label: '🎞️ 필름 무드', desc: '살짝 낮은 채도 + 비네팅으로 영화 같은 분위기' },
   ];
   const DEFAULT_BGM_PRESETS = [
-    { id: 'none', label: '없음 (음성만)', desc: 'TTS 음성만 재생합니다.' },
-    { id: 'wave', label: '🌊 잔잔한 파도 앰비언트', desc: '핑크노이즈 + 저역 LFO 파도 리듬 (무료 생성·캐시)' },
-    { id: 'lofi', label: '🎹 몽환적 감성 패드 (Lo-fi)', desc: '따뜻한 코드 사인파 패드 + 로우패스 (무료 생성·캐시)' },
+    { id: 'none', label: '없음 (음성만)', desc: 'TTS 음성만 재생합니다.', bpm: 0, mood: '', builtin: false },
+    { id: 'wave', label: '🌊 잔잔한 파도 앰비언트', desc: '핑크노이즈 + 저역 LFO 파도 리듬 (무료 생성·캐시)', bpm: 0, mood: '잔잔·힐링', builtin: true },
+    { id: 'lofi', label: '🎹 몽환적 감성 패드 (Lo-fi)', desc: '따뜻한 코드 사인파 패드 + 로우패스 (무료 생성·캐시)', bpm: 80, mood: '몽환·감성', builtin: true },
+    { id: 'house124', label: '⚡ 업비트 하우스 (124 BPM)', desc: '4박 쿵쿵 킥 + 오프비트 하이햇 + 베이스 + 코드 스탭 (무료 생성·캐시)', bpm: 124, mood: '신남·에너지', builtin: true },
+    { id: 'tropical112', label: '🌴 트로피컬 릴스 (112 BPM)', desc: '트로피컬 코드 플럭 + 셰이커 + 부드러운 킥 (무료 생성·캐시)', bpm: 112, mood: '청량·여름', builtin: true },
+    { id: 'cinematic85', label: '🎬 시네마틱 앰비언트 (85 BPM)', desc: '웅장한 저역 패드 + 느린 펄스 드럼 (무료 생성·캐시)', bpm: 85, mood: '웅장·감성', builtin: true },
+    { id: 'acoustic96', label: '🎸 어쿠스틱 칠 (96 BPM)', desc: '따뜻한 어쿠스틱 코드 플럭 + 소프트 셰이커 (무료 생성·캐시)', bpm: 96, mood: '편안·카페', builtin: true },
+  ];
+  // v1.6.0 프리셋 기본값 (서버 /api/settings 로드 전 fallback)
+  const DEFAULT_SUBTITLE_STYLES = [
+    { id: 'travelnote', icon: '💛', label: '트래블노트 노랑강조', desc: '반투명 박스 + 노란 키워드 강조 (기본)' },
+    { id: 'neon', icon: '💜', label: '네온 글로우', desc: '박스 없이 시안 외곽선 + 핑크 네온 글로우' },
+    { id: 'glass', icon: '🧊', label: '글래스 박스', desc: '반투명 화이트 글래스 카드 + 진한 네이비 글씨' },
+    { id: 'minimal', icon: '⚪', label: '미니멀 클린', desc: '박스 없이 깔끔한 흰 글씨 + 얇은 외곽선 · 코랄 강조' },
+  ];
+  const DEFAULT_LANGUAGES = [
+    { id: 'ko', label: '한국어', flag: '🇰🇷', short: 'KO', default_voice: 'ko-KR-SunHiNeural', title_max: 15, sub_max: 18 },
+    { id: 'en', label: '영어', flag: '🇺🇸', short: 'EN', default_voice: 'en-US-AriaNeural', title_max: 28, sub_max: 34 },
+    { id: 'ja', label: '일본어', flag: '🇯🇵', short: 'JA', default_voice: 'ja-JP-NanamiNeural', title_max: 16, sub_max: 20 },
+  ];
+  const DEFAULT_FORMAT_TEMPLATES = [
+    { id: 'curiosity_gap', icon: '🤫', label: '호기심 갭', desc: "숙소명·위치를 끝까지 숨기고 '어디게?' 궁금증으로 댓글을 유도합니다 (기본)" },
+    { id: 'guess_location_price', icon: '🎯', label: '위치/가격 맞히기', desc: "'여기 어디일까?'·'1박 얼마일까?' 퀴즈처럼 맞히게 해 댓글을 부릅니다" },
+    { id: 'three_things', icon: '3️⃣', label: '이 3가지만 보세요', desc: '핵심 포인트를 ① ② ③ 리스트로 정리해 저장·공유를 부릅니다' },
+    { id: 'checkin_tips', icon: '🧾', label: '체크인 전후/예약 팁', desc: '체크인 전 꼭 알아야 할 예약·이용 팁 중심으로 안내합니다' },
+  ];
+  const DEFAULT_GRAPHIC_TEMPLATES = [
+    { id: 'price_stamp', icon: '💸', label: '가격 스탬프', desc: '정가에 취소선 → 특가 스탬프', fields: [
+      { key: 'original', label: '정가', default: '25만원', max: 14 }, { key: 'sale', label: '특가', default: '12만원', max: 14 }, { key: 'note', label: '보조 문구 (선택)', default: '', max: 24 }] },
+    { id: 'checklist3', icon: '✅', label: '3가지 체크리스트', desc: '체크 포인트 3가지', fields: [
+      { key: 'title', label: '제목', default: '체크포인트 3', max: 22 }, { key: 'item1', label: '항목 1', default: '실내 온수풀', max: 24 },
+      { key: 'item2', label: '항목 2', default: '조식 포함', max: 24 }, { key: 'item3', label: '항목 3', default: '오션뷰 테라스', max: 24 }] },
+    { id: 'rating_badge', icon: '⭐', label: '별점 배지', desc: '★ 별점과 리뷰 수', fields: [
+      { key: 'score', label: '별점 (0~5)', default: '4.9', max: 4 }, { key: 'label', label: '라벨', default: '리뷰 2,300개', max: 24 }] },
+    { id: 'location_card', icon: '📍', label: '위치 공개 카드', desc: '위치를 공개하는 밝은 카드', fields: [
+      { key: 'place', label: '위치', default: '여수 돌산', max: 20 }, { key: 'detail', label: '상세 (선택)', default: '차로 5분 · 오션뷰', max: 28 }] },
+    { id: 'prebooking_tip', icon: '⚠️', label: '예약 전 팁 배지', desc: '예약 전 확인할 팁 경고 배지', fields: [
+      { key: 'title', label: '라벨', default: '예약 전 팁', max: 14 }, { key: 'text', label: '내용', default: '주말엔 조기 마감!', max: 28 }] },
+  ];
+  const DEFAULT_SFX_PRESETS = [
+    { id: 'whoosh', label: '💨 우쉬 (기본)', desc: '0.25초 부드러운 바람 소리' },
+    { id: 'pop', label: '🫧 팝', desc: '짧고 통통 튀는 팝' },
+    { id: 'ding', label: '🔔 딩', desc: '맑은 벨 소리' },
+    { id: 'click', label: '🖱️ 클릭', desc: '짧은 타격음' },
+    { id: 'none', label: '🔇 없음', desc: '전환 효과음 없음' },
   ];
 
   const state = {
@@ -64,13 +106,24 @@
     settingsDraft: null,
     videoProvider: 'free',
     scriptProvider: 'free',
-    finalOpts: { burn: true, ad: true, hint: true, progress: true, whoosh: true },
+    finalOpts: { burn: true, ad: true, hint: true, progress: true, whoosh: true, sfx: null },
     safeZonePreview: localStorage.getItem('tss_safezone') === '1',
+    graphicDraft: null,
     dragId: null,
     photoSaveTimer: null,
     scriptSaveTimer: null,
     initialized: false,
   };
+
+  // v1.6.0 설정 프리셋 헬퍼
+  const settingList = (key, fallback) => (state.settings && Array.isArray(state.settings[key]) && state.settings[key].length ? state.settings[key] : fallback);
+  const subtitleStyles = () => settingList('subtitle_styles', DEFAULT_SUBTITLE_STYLES);
+  const languages = () => settingList('languages', DEFAULT_LANGUAGES);
+  const formatTemplates = () => settingList('format_templates', DEFAULT_FORMAT_TEMPLATES);
+  const graphicTemplates = () => settingList('graphics_templates', DEFAULT_GRAPHIC_TEMPLATES);
+  const sfxPresets = () => settingList('sfx_presets', DEFAULT_SFX_PRESETS);
+  const langMeta = (id) => languages().find((l) => l.id === id) || languages()[0];
+  const projLang = () => (state.project && state.project.script && state.project.script.language) || 'ko';
 
   // ---------------------------------------------------------------- utils
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -215,6 +268,8 @@
 
   function renderHeader() {
     const chip = $('#health-chip');
+    const vb = $('#version-badge');
+    if (vb && state.health && state.health.version) vb.textContent = `v${state.health.version}`;
     if (state.health) {
       if (state.health.ffmpeg && state.health.ffmpeg.found) {
         chip.className = 'chip ok';
@@ -395,6 +450,54 @@
     </section>`;
   }
 
+  // ================================================================ v1.6.0 영상실: 비트 스냅 · 클립 원음 · 언어
+  function languagePills() {
+    const cur = projLang();
+    return `<div class="style-group">
+      <span class="field-label" style="margin:0 0 6px">🌐 대본·자막·TTS 언어</span>
+      <div class="pills">
+        ${languages().map((l) => `<button class="pill ${cur === l.id ? 'active' : ''}" data-action="pick-language" data-lang="${l.id}" title="${esc(l.label)} (${l.short}) — 대본·자막·TTS 음성을 이 언어로 다시 만듭니다">${l.flag} ${esc(l.label)} <span class="hint tiny" style="margin:0">${l.short}</span></button>`).join('')}
+      </div>
+    </div>`;
+  }
+
+  function beatSnapBar() {
+    const p = state.project;
+    const v = p.video || {};
+    const t = p.tts || {};
+    const bgm = (t.bgm && typeof t.bgm === 'object') ? t.bgm : {};
+    const bgmKind = bgm.kind || 'none';
+    const bpm = Number(bgm.effective_bpm || 0);
+    const preset = ((state.settings && state.settings.bgm_presets) || DEFAULT_BGM_PRESETS).find((x) => x.id === bgmKind) || {};
+    const snapOn = Boolean(v.snap_to_beat);
+    const beats = Number(v.snap_beats) || 4;
+    const keep = Boolean(v.keep_clip_audio);
+    const grid = bpm > 0 ? (beats * 60 / bpm).toFixed(2) : '';
+    return `<section class="card style-card beat-card">
+      <div class="style-row">
+        <div class="style-group">
+          <span class="field-label" style="margin:0 0 6px">🥁 비트 맞춤(Snap to Beat)</span>
+          <div class="pills">
+            <button class="pill ${snapOn ? 'active' : ''}" data-action="toggle-snap">${snapOn ? '🎵 비트 맞춤 ON' : '비트 맞춤 OFF'}</button>
+            ${[2, 4].map((b) => `<button class="pill ${snapOn && beats === b ? 'active' : ''}" data-action="pick-snap-beats" data-beats="${b}" title="${b === 2 ? '2박마다 컷 전환' : '4박(1마디)마다 컷 전환'}">${b === 2 ? '2박' : '4박(1마디)'}</button>`).join('')}
+          </div>
+          <p class="hint tiny" style="margin:6px 0 0">${snapOn
+            ? (bpm > 0 ? `BGM <b>${esc(preset.label || bgmKind)}</b> · <b>${bpm} BPM</b> → ${beats}박 경계 ${grid}초마다 컷 전환을 맞춥니다. (대본실 [음성·자막 생성] 때 타임라인에 적용)`
+              : '<b>이 BGM은 BPM이 없어 비트 맞춤이 적용되지 않습니다.</b> 비트 있는 BGM을 고르고 완성본실에서 [최종 영상 합성]을 실행하면 타임라인에 반영됩니다.')
+            : '컷 전환 시점을 BGM의 2박/4박(1마디) 경계에 맞춰 자연스럽게 끊어지게 맞춥니다.'}</p>
+        </div>
+        <div class="style-group">
+          <span class="field-label" style="margin:0 0 6px">🎙 동영상 클립 원본 현장음</span>
+          <div class="pills">
+            <button class="pill ${keep ? 'active' : ''}" data-action="toggle-keep-audio">${keep ? '🎙 클립 원음 유지 ON' : '클립 원음 유지 OFF'}</button>
+          </div>
+          <p class="hint tiny" style="margin:6px 0 0">ON이면 업로드한 동영상 클립의 현장음을 <b>-10dB 덕킹</b>해 BGM·내레이션과 믹싱합니다 (컷 카드에서 개별 설정도 가능 · 최대 8초 원본 구간 · 0.5×~2.0× 속도).</p>
+        </div>
+        ${languagePills()}
+      </div>
+    </section>`;
+  }
+
   // ================================================================ STEP 2: 사진방
   function viewPhotos() {
     const p = state.project;
@@ -432,6 +535,7 @@
       </div>
       <div class="btn-row">
         <button class="btn" data-action="go-step" data-stage="analysis">← 분석실</button>
+        <button class="btn" data-action="toggle-enhance-all" title="모든 사진 컷의 화질 보강(hqdn3d + unsharp)을 한 번에 켜거나 끕니다">✨ 전체 사진 화질 보강</button>
         <button class="btn coral" data-action="flow-prompts-all" title="Google Flow(Veo) Image-to-Video 에 바로 붙여넣을 영문 모션 프롬프트를 전체 컷에 만듭니다">✨ 전체 컷 Google Flow 프롬프트 일괄 생성</button>
         <button class="btn primary big" data-action="confirm-photos" ${total ? '' : 'disabled'}>확정하고 영상·대본 만들기 →</button>
       </div>
@@ -509,7 +613,15 @@
         <label class="pc-hint-label">컷 한 줄 메모 <span class="hint tiny">(그 화면에 보이는 것만 — 대본·자막·포인트 태그에 그대로 반영)</span>
           <input class="input" type="text" data-field="caption_hint" data-hint-input="1" maxlength="40" value="${esc(ph.caption_hint || '')}" placeholder="예) 고래 타일 실내 온수풀 · 커튼 너머 시티뷰">
         </label>
-        ${video ? `<p class="hint tiny pc-video-note">🎬 동영상 클립 — Ken Burns 대신 9:16 세로 크롭 · 최대 3.5초 구간을 컷 길이에 맞춰 배속/슬로우로 합류시켜요 (${ph.src_duration ? Number(ph.src_duration).toFixed(1) + '초 원본' : '원본 동영상'})</p>` : `
+        ${video ? `<p class="hint tiny pc-video-note">🎬 동영상 클립 — 9:16 세로 크롭 · 최대 8초 구간을 컷 길이·속도에 맞춰 합류시켜요 (${ph.src_duration ? Number(ph.src_duration).toFixed(1) + '초 원본' : '원본 동영상'}) · 원본 현장음을 살리려면 ‘클립 원음 유지’를 켜세요</p>
+        <div class="pc-row">
+          <label>클립 속도<select class="input" data-field="speed">${[0.5, 0.75, 1, 1.25, 1.5, 2].map((s) => `<option value="${s}" ${Math.abs((Number(ph.speed) || 1) - s) < 0.01 ? 'selected' : ''}>${s}×${s === 0.5 ? ' 슬로우' : s === 2 ? ' 배속' : ''}</option>`).join('')}</select></label>
+          <label>클립 원음<select class="input" data-field="clip_audio">
+            <option value="" ${!ph.clip_audio ? 'selected' : ''}>프로젝트 설정 따름 (${state.project.video && state.project.video.keep_clip_audio ? '유지' : '제거'})</option>
+            <option value="keep" ${ph.clip_audio === 'keep' ? 'selected' : ''}>원음 유지 (-10dB 덕킹)</option>
+            <option value="mute" ${ph.clip_audio === 'mute' ? 'selected' : ''}>원음 제거</option>
+          </select></label>
+        </div>` : `
         <div class="pc-row">
           <label>컷 길이<select class="input" data-field="duration" ${customPacing ? '' : 'disabled title="화면-자막 1:1 동기화가 기본이라 최종 합성 땐 그 컷 음성 길이에 맞춰 자동으로 정해져요. 직접 설정 프리셋일 때만 여기 값이 참고로 쓰입니다"'}>${[2.5, 3.0, 3.5].map((d) => `<option value="${d}" ${Math.abs(dur - d) < 0.01 ? 'selected' : ''}>${d.toFixed(1)}초</option>`).join('')}</select></label>
           <label>분위기 효과<select class="input" data-field="effect">${Object.entries(EFFECTS).map(([k, v]) => `<option value="${k}" ${ph.effect === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
@@ -519,9 +631,11 @@
           <div class="pc-empty-cell"></div>
         </div>`}
         <div class="pc-toggles">
-          ${video ? '' : `<button class="toggle-btn people ${ph.people ? 'on' : ''}" data-action="toggle-people" title="사람 넣기 토글">👥 사람 넣기 ${ph.people ? 'ON' : 'OFF'}</button>`}
+          ${video ? '' : `<button class="toggle-btn people ${ph.people ? 'on' : ''}" data-action="toggle-people" title="사람 넣기 토글">👥 사람 넣기 ${ph.people ? 'ON' : 'OFF'}</button>
+          <button class="toggle-btn enhance ${ph.enhance ? 'on' : ''}" data-action="toggle-enhance" title="저해상도 사진 화질 보강(hqdn3d + 강한 unsharp)">✨ 화질 보강 ${ph.enhance ? 'ON' : 'OFF'}</button>`}
           <button class="toggle-btn exclude ${ph.excluded ? 'on' : ''}" data-action="toggle-exclude">${ph.excluded ? '↩ 복구' : '✂ 이 컷 제외'}</button>
         </div>
+        ${(!video && ph.enhance) ? '<p class="hint tiny">✨ 화질 보강 ON: ffmpeg hqdn3d 노이즈 제거 + 강한 unsharp 샤프닝으로 저해상도 사진을 다듬습니다.</p>' : ''}
         ${(!video && ph.people) ? '<p class="hint tiny">무료 데모: 자연스러운 커플 실루엣 오버레이로 합성돼요. 유료 이미지 편집 API를 연결하면 자연스러운 인물 합성으로 바뀝니다.</p>' : ''}
         ${flowControls(ph)}
       </div>
@@ -566,6 +680,8 @@
     </div>
 
     ${visualStyleBar()}
+    ${beatSnapBar()}
+    ${graphicsPanel()}
 
     <section class="card">
       <div class="card-head">
@@ -640,6 +756,60 @@
     `;
   }
 
+  // ================================================================ v1.6.0 정보 그래픽 오버레이 패널 (대본실·영상실 공용)
+  function graphicDraftState() {
+    const tmpls = graphicTemplates();
+    if (!state.graphicDraft) {
+      const t0 = tmpls[0];
+      const fields = {};
+      (t0.fields || []).forEach((f) => { fields[f.key] = f.default || ''; });
+      state.graphicDraft = { template: t0.id, target: 'all', fields };
+    }
+    if (!tmpls.some((t) => t.id === state.graphicDraft.template)) state.graphicDraft.template = tmpls[0].id;
+    return state.graphicDraft;
+  }
+
+  function graphicsPanel() {
+    const p = state.project;
+    if (!p) return '';
+    const items = (p.graphics && p.graphics.items) || [];
+    const d = graphicDraftState();
+    const tmpls = graphicTemplates();
+    const tmpl = tmpls.find((t) => t.id === d.template) || tmpls[0];
+    const cuts = selectedPhotos();
+    const itemsHtml = items.length ? `<ul class="graphic-list">${items.map((g) => {
+      const tm = tmpls.find((t) => t.id === g.template) || {};
+      const idx = cuts.findIndex((x) => x.id === g.target);
+      const tg = g.target === 'all' ? '전체 구간' : (idx >= 0 ? `컷 #${idx + 1}` : '컷');
+      const summary = Object.values(g.fields || {}).filter(Boolean).slice(0, 3).join(' / ');
+      return `<li class="${g.enabled === false ? 'off' : ''}"><span>${tm.icon || '🏷️'} <b>${esc(tm.label || g.template)}</b> · ${esc(tg)}${summary ? ' · ' + esc(summary) : ''}</span><span class="btn-row"><button class="btn sm" data-action="toggle-graphic" data-id="${g.id}">${g.enabled === false ? '↩ 켜기' : '✓ 켜짐'}</button><button class="btn danger sm" data-action="remove-graphic" data-id="${g.id}">삭제</button></span></li>`;
+    }).join('')}</ul>` : '<p class="hint" style="margin:8px 0 0">아직 얹은 그래픽이 없습니다. 위에서 템플릿·문구·대상을 고르고 [＋ 이 그래픽 얹기]를 누르세요.</p>';
+    return `<section class="card" style="margin-top:16px">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">🏷️ 정보 그래픽 오버레이 <span class="count-pill">${items.length}</span></h2>
+          <p class="card-sub">가격 스탬프 · 3가지 체크리스트 · 별점 배지 · 위치 공개 카드 · 예약 전 팁 배지 — 특정 컷 또는 전체 구간에 얹습니다 (Pillow PNG → 최종 합성에 오버레이)</p>
+        </div>
+      </div>
+      <div class="pills">
+        ${tmpls.map((t) => `<button class="pill ${d.template === t.id ? 'active' : ''}" data-action="pick-graphic-template" data-template="${t.id}" title="${esc(t.desc || '')}">${t.icon || ''} ${esc(t.label)}</button>`).join('')}
+      </div>
+      <p class="hint tiny" style="margin:6px 0 0">${esc(tmpl.desc || '')}</p>
+      <div class="graphic-fields">
+        ${(tmpl.fields || []).map((f) => `<label class="field-label">${esc(f.label)}<input class="input" type="text" maxlength="${f.max || 30}" data-graphic-field="${f.key}" value="${esc((d.fields || {})[f.key] ?? f.default ?? '')}" placeholder="${esc(f.placeholder || '')}"></label>`).join('')}
+        <label class="field-label">적용 대상<select class="input" id="graphic-target">
+          <option value="all" ${d.target === 'all' ? 'selected' : ''}>전체 구간 (모든 컷)</option>
+          ${cuts.map((ph, i) => `<option value="${ph.id}" ${d.target === ph.id ? 'selected' : ''}>컷 #${i + 1}${ph.caption_hint ? ' · ' + esc(ph.caption_hint.slice(0, 16)) : (ph.scene_type ? ' · ' + esc(ph.scene_type) : '')}</option>`).join('')}
+        </select></label>
+      </div>
+      <div class="btn-row" style="margin-top:10px">
+        <button class="btn primary sm" data-action="add-graphic">＋ 이 그래픽 얹기</button>
+        ${cuts.length ? '' : `<span class="hint tiny" style="margin:0">사진방에서 컷을 선택하면 특정 컷을 고를 수 있어요.</span>`}
+      </div>
+      ${itemsHtml}
+    </section>`;
+  }
+
   // ================================================================ STEP 4: 대본실
   // v1.5.0 바이럴 톤 미리보기/체크 (@travel___note 궁금증 후킹형)
   function viralToneReport(s) {
@@ -684,13 +854,22 @@
     const providers = (state.settings && state.settings.providers && state.settings.providers.llm) || {};
     const llmProv = providers;
     const selected = state.scriptProvider || s.provider || 'free';
-    const voices = (state.settings && state.settings.voices) || [];
+    const lang = projLang();
+    const lm = langMeta(lang);
+    const allVoices = (state.settings && state.settings.voices) || [];
+    const voices = allVoices.filter((v) => !v.lang || v.lang === lang).length ? allVoices.filter((v) => !v.lang || v.lang === lang) : allVoices;
     const cues = t.cues || [];
     const rate = Number(t.rate) || 1.2;
     const maxChars = Number(t.max_chars) || 15;
     const hookStyles = (state.settings && state.settings.hook_styles) || DEFAULT_HOOK_STYLES;
     const hookStyle = hookStyles.some((h) => h.id === s.hook_style) ? s.hook_style : 'curiosity';
     const hookMeta = hookStyles.find((h) => h.id === hookStyle) || hookStyles[0] || {};
+    const fmtTemplates = formatTemplates();
+    const fmtCur = fmtTemplates.some((f) => f.id === s.format_template) ? s.format_template : 'curiosity_gap';
+    const fmtMeta = fmtTemplates.find((f) => f.id === fmtCur) || fmtTemplates[0] || {};
+    const subStyles = subtitleStyles();
+    const subStyle = subStyles.some((x) => x.id === t.subtitle_style) ? t.subtitle_style : 'travelnote';
+    const karaokeOn = t.karaoke !== false;
     const hookTitle = s.hook_title || '';
     const hookSub = s.hook_sub || '';
     const hookEnabled = s.hook_title_enabled !== false;
@@ -705,8 +884,8 @@
     <div class="stage-head">
       <div>
         <div class="stage-kicker">STEP 4 · 대본실</div>
-        <h1>🎙️ 대본 · 한국어 TTS · 한 줄 자막</h1>
-        <p>훅 스타일 5종을 고르면 2단 훅 배너 카피·바이럴 구어체 대본·댓글/저장 CTA·플랫폼 캡션이 새로 생성됩니다. 문장은 자유롭게 고친 뒤 음성과 자막을 입혀요.</p>
+        <h1>🎙️ 대본 · TTS · 한 줄 자막 · 카라오케</h1>
+        <p>훅 스타일 5종 + 포맷 템플릿 4종 + 언어(한국어/영어/일본어)를 고르면 2단 훅 배너 카피·바이럴 구어체 대본·댓글/저장 CTA·플랫폼 캡션이 새로 생성됩니다. 자막 스타일 4종과 단어별 카라오케는 음성 재합성 없이 바로 바꿀 수 있어요.</p>
       </div>
     </div>
 
@@ -723,6 +902,16 @@
         <button class="btn big" data-action="gen-script-provider" data-provider="free">📝 무료 공식으로 생성</button>
       </div>
       <p class="hint tiny" style="margin:8px 0 0">🔒 표시는 설정에 해당 API 키가 아직 없다는 뜻 — 누르면 설정 화면을 열어 드려요. 현재 선택된 대본 엔진: <b>${esc((llmProv[selected] && llmProv[selected].label) || selected)}</b></p>
+      <div class="style-row" style="margin-top:12px">
+        ${languagePills()}
+        <div class="style-group">
+          <span class="field-label" style="margin:0 0 6px">📐 포맷 템플릿</span>
+          <div class="pills">
+            ${fmtTemplates.map((f) => `<button class="pill ${fmtCur === f.id ? 'active' : ''}" data-action="pick-format" data-format="${f.id}" title="${esc(f.desc)}${(f.examples && f.examples.length) ? ' · 예: ' + esc(f.examples[0]) : ''}">${f.icon || ''} ${esc(f.label)}</button>`).join('')}
+          </div>
+          <p class="hint tiny" style="margin:6px 0 0">${esc(fmtMeta.desc || '')}${(fmtMeta.examples && fmtMeta.examples.length) ? ` · 예: “${esc(fmtMeta.examples[0])}”` : ''}</p>
+        </div>
+      </div>
     </section>
 
     <div class="script-layout">
@@ -759,15 +948,15 @@
           <p class="hint tiny" style="margin:6px 0 0">${esc(hookMeta.desc || '')}${(hookMeta.examples && hookMeta.examples.length) ? ` · 예: “${esc(hookMeta.examples[0])}”` : ''}</p>
           <div class="hook-title-row">
             <div class="hook-title-head">
-              <label class="field-label" for="hook-title-input" style="margin:0">오프닝 타이틀 배너 — 메인 카피 <span class="hint tiny" style="display:inline">(0.0~2.8초 · 상단 세이프존 · 노랑/흰 굵은 2단 타이포 · 15자 이내)</span></label>
-              <span id="hook-title-count" class="hook-count">${hookTitle.length}/15</span>
+              <label class="field-label" for="hook-title-input" style="margin:0">오프닝 타이틀 배너 — 메인 카피 <span class="hint tiny" style="display:inline">(0.0~2.8초 · 상단 세이프존 · 노랑/흰 굵은 2단 타이포 · ${lm.title_max}자 이내 · ${lm.short})</span></label>
+              <span id="hook-title-count" class="hook-count">${hookTitle.length}/${lm.title_max}</span>
             </div>
-            <input id="hook-title-input" class="input" type="text" maxlength="15" value="${esc(hookTitle)}" placeholder="예) 한국 맞나 싶은 오션뷰 · 객실마다 온천이..??">
+            <input id="hook-title-input" class="input" type="text" maxlength="${lm.title_max}" value="${esc(hookTitle)}" placeholder="${lang === 'en' ? 'e.g. Hidden ocean-view stay' : lang === 'ja' ? '例) 隠れ家オーシャンビュー宿' : '예) 한국 맞나 싶은 오션뷰 · 객실마다 온천이..??'}">
             <div class="hook-title-head" style="margin-top:10px">
-              <label class="field-label" for="hook-sub-input" style="margin:0">서브 훅 카피 — 흰색 알약 박스 <span class="hint tiny" style="display:inline">(메인 아래 대비 알약 · 18자 이내)</span></label>
-              <span id="hook-sub-count" class="hook-count">${hookSub.length}/18</span>
+              <label class="field-label" for="hook-sub-input" style="margin:0">서브 훅 카피 — 흰색 알약 박스 <span class="hint tiny" style="display:inline">(메인 아래 대비 알약 · ${lm.sub_max}자 이내)</span></label>
+              <span id="hook-sub-count" class="hook-count">${hookSub.length}/${lm.sub_max}</span>
             </div>
-            <input id="hook-sub-input" class="input" type="text" maxlength="18" value="${esc(hookSub)}" placeholder="예) 1박 이 가격 실화..?? · 대중탕 갈 필요 없음!! · 여기가면 됨!!">
+            <input id="hook-sub-input" class="input" type="text" maxlength="${lm.sub_max}" value="${esc(hookSub)}" placeholder="${lang === 'en' ? 'e.g. ₩100,000 a night?!' : lang === 'ja' ? '例) 1泊10万ウォンって本気？' : '예) 1박 이 가격 실화..?? · 대중탕 갈 필요 없음!! · 여기가면 됨!!'}">
             <label class="check-row" style="margin-top:8px">
               <input id="hook-title-enabled" type="checkbox" ${hookEnabled ? 'checked' : ''}>
               <span>오프닝 2단 훅 배너 켜기 <span class="hint tiny" style="display:block;margin:0">끄면 최종 영상에 훅 배너가 빠집니다 (기본 켜짐)</span></span>
@@ -842,13 +1031,23 @@
       <section class="card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">🎙️ 한국어 TTS · 한 줄 자막</h2>
-            <p class="card-sub">Edge-TTS 무료 기본 탑재 (Typecast · ElevenLabs 키는 설정 슬롯)</p>
+            <h2 class="card-title">🎙️ TTS · 자막 스타일 · 카라오케</h2>
+            <p class="card-sub">Edge-TTS 무료 기본 탑재 · 언어 ${lm.flag} ${esc(lm.label)} (${lm.short}) — ${lang === 'en' ? 'en-US-AriaNeural 등 영어 음성' : lang === 'ja' ? 'ja-JP-NanamiNeural 등 일본어 음성' : 'ko-KR-SunHiNeural 등 한국어 음성'}</p>
           </div>
         </div>
         <div class="tts-controls">
+          <div class="substyle-box">
+            <span class="field-label" style="margin:0 0 6px">🎨 자막 스타일 프리셋 4종</span>
+            <div class="pills">
+              ${subStyles.map((x) => `<button class="pill ${subStyle === x.id ? 'active' : ''}" data-action="pick-subtitle-style" data-style="${x.id}" title="${esc(x.desc)}${x.id === subStyle ? ' · ' + esc(s.subtitle_style || '') : ''}">${x.icon || ''} ${esc(x.label)}</button>`).join('')}
+            </div>
+            <label class="check-row" style="margin-top:8px">
+              <input id="tts-karaoke" type="checkbox" ${karaokeOn ? 'checked' : ''}>
+              <span>단어별 카라오케 자막 <span class="hint tiny" style="display:block;margin:0">ASS \k 태그 — 현재 읽히는 단어가 흰색→노랑/코랄로 색반전됩니다 (음성 재생성 없이 즉시 반영)</span></span>
+            </label>
+          </div>
           <div>
-            <label class="field-label" for="tts-voice">목소리</label>
+            <label class="field-label" for="tts-voice">목소리 (${lm.short})</label>
             <select id="tts-voice" class="input">
               ${voices.map((v) => `<option value="${v.id}" ${t.voice === v.id ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}
             </select>
@@ -885,13 +1084,15 @@
             </div>
           </div>
           <audio controls src="${t.audio_preview_url || t.audio_url}"></audio>
-          <div class="field-label" style="margin-top:10px">한 줄 자막 미리보기 <span style="color:var(--muted);font-weight:600">(${cues.length}개 cue · 한 줄 ${maxChars}자 기준)</span></div>
+          <div class="field-label" style="margin-top:10px">한 줄 자막 미리보기 <span style="color:var(--muted);font-weight:600">(${cues.length}개 cue · 한 줄 ${Number(t.max_chars) || maxChars}자 기준${karaokeOn ? ' · 카라오케 ON' : ''} · ${esc((subStyles.find((x) => x.id === subStyle) || {}).label || subStyle)})</span></div>
           <div class="cue-list">
             ${cues.map((c) => `<div class="cue-item"><span class="cue-time">${fmtClock(c.start)} → ${fmtClock(c.end)}</span><span class="cue-text">${esc(c.text)}</span></div>`).join('')}
           </div>
         </div>` : ''}
       </section>
     </div>
+
+    ${graphicsPanel()}
 
     <div class="btn-row" style="margin-top:16px">
       <button class="btn" data-action="go-step" data-stage="video">← 영상실</button>
@@ -937,7 +1138,13 @@
     const bgm = (t.bgm && typeof t.bgm === 'object') ? t.bgm : { kind: 'none' };
     const bgmPresets = (state.settings && state.settings.bgm_presets) || DEFAULT_BGM_PRESETS;
     const bgmKind = bgm.kind || 'none';
-    const bgmPreview = bgm.preview_url || (bgmKind === 'wave' || bgmKind === 'lofi' ? `/api/bgm/preview/${bgmKind}` : null);
+    const bgmPresetMeta = bgmPresets.find((x) => x.id === bgmKind) || {};
+    const bgmPreview = bgm.preview_url || (bgmPresetMeta.builtin ? `/api/bgm/preview/${bgmKind}` : null);
+    const bgmBpm = Number(bgm.effective_bpm || (bgmKind === 'custom' ? bgm.bpm : bgmPresetMeta.bpm) || 0);
+    const bgmBpmSource = bgm.bpm_source === 'manual' ? '수동 보정' : (bgm.bpm_source === 'auto' ? '자동 추정' : '프리셋');
+    const bgmBpmAuto = Number(bgm.bpm_auto || 0);
+    const sfxSaved = (f && f.sfx_kind) || (p.video && p.video.sfx_kind) || 'whoosh';
+    const sfxCur = (state.finalOpts.sfx && sfxPresets().some((x) => x.id === state.finalOpts.sfx)) ? state.finalOpts.sfx : (sfxPresets().some((x) => x.id === sfxSaved) ? sfxSaved : 'whoosh');
     const chk = (ok, label) => `<li class="${ok ? 'ok' : ''}"><span class="mk">${ok ? '✓' : ''}</span>${label}</li>`;
     return `
     <div class="stage-head">
@@ -974,7 +1181,7 @@
           </div>
           <div class="compose-options">
             <label class="opt-card"><input type="checkbox" id="opt-subs" ${state.finalOpts.burn ? 'checked' : ''}>
-              <div><b>한 줄 자막 번인</b><span>굵은 흰 글씨 + 굵은 검정 테두리 + 반투명 박스 — 핵심 숫자·키워드(만원·실화·무료·프라이빗·온수풀·오션뷰 등)와 **강조**는 노란색(#FFE600)으로 자동 강조 · 하단 UI 세이프존 위(MarginV 380)</span></div></label>
+              <div><b>한 줄 자막 번인</b><span>선택한 자막 스타일 <b>${esc(subtitleStyles().find((x) => x.id === (t.subtitle_style || 'travelnote'))?.label || '트래블노트 노랑강조')}</b> · 카라오케 <b>${t.karaoke !== false ? 'ON' : 'OFF'}</b> — 핵심 숫자·키워드와 **강조**는 강조색으로 번인 · 하단 UI 세이프존 위(MarginV 380)</span></div></label>
             <label class="opt-card"><input type="checkbox" id="opt-ad" ${state.finalOpts.ad ? 'checked' : ''}>
               <div><b>우측 상단 <code>광고</code> 표시</b><span>대가성 표시 자동 삽입 — 상단 UI를 피한 안전 여백(x=W-w-44, y=96)</span></div></label>
             <label class="opt-card"><input type="checkbox" id="opt-hint" ${state.finalOpts.hint ? 'checked' : ''}>
@@ -982,18 +1189,34 @@
             <label class="opt-card"><input type="checkbox" id="opt-progress" ${state.finalOpts.progress ? 'checked' : ''}>
               <div><b>상단 진행 바 (Progress Bar)</b><span>화면 맨 위(y=0, 높이 6px)에 영상 진행률만큼 차오르는 코랄색 프로그레스 바 — 100만 뷰 릴스 스타일</span></div></label>
             <label class="opt-card"><input type="checkbox" id="opt-whoosh" ${state.finalOpts.whoosh ? 'checked' : ''}>
-              <div><b>컷 전환 효과음 (Soft Whoosh)</b><span>컷이 바뀔 때마다 0.25초 부드러운 우쉬음을 음성과 겹치지 않게 낮은 볼륨(-22dB)으로 믹싱</span></div></label>
+              <div><b>컷 전환 효과음 (SFX)</b><span>컷이 바뀔 때마다 전환 효과음을 낮은 볼륨(-22dB)으로 믹싱 — 종류 선택(우쉬·팝·딩·클릭·없음)</span></div></label>
+            <div class="opt-card sfx-row">
+              <div><b>🔊 전환 효과음 종류</b><span>우쉬(기본) · 팝 · 딩 · 클릭 · 없음</span></div>
+              <select id="opt-sfx" class="input" style="max-width:220px">
+                ${sfxPresets().map((x) => `<option value="${x.id}" ${sfxCur === x.id ? 'selected' : ''} title="${esc(x.desc || '')}">${esc(x.label)}</option>`).join('')}
+              </select>
+            </div>
           </div>
 
           <div class="bgm-box">
-            <div class="field-label" style="margin:0">🎵 배경음악 (BGM) <span class="hint tiny" style="display:inline;font-weight:600">— 음성 위에 자동 -18dB 믹싱 + 끝부분 페이드아웃</span></div>
+            <div class="field-label" style="margin:0">🎵 배경음악 (BGM) <span class="hint tiny" style="display:inline;font-weight:600">— 음성 위에 자동 -18dB 믹싱 + 끝부분 페이드아웃 · BGM 팩 6종(BPM·무드 태그)</span></div>
             <div class="pills" style="margin-top:8px">
-              ${bgmPresets.map((x) => `<button class="pill ${bgmKind === x.id ? 'active' : ''}" data-action="pick-bgm" data-bgm="${x.id}" title="${esc(x.desc)}">${esc(x.label)}</button>`).join('')}
+              ${bgmPresets.map((x) => `<button class="pill ${bgmKind === x.id ? 'active' : ''}" data-action="pick-bgm" data-bgm="${x.id}" title="${esc(x.desc)}${x.bpm ? ` · ${x.bpm} BPM · ${x.mood}` : (x.mood ? ` · ${x.mood}` : '')}">${esc(x.label)}${x.bpm ? ` <span class="hint tiny" style="margin:0">${x.bpm}BPM</span>` : ''}</button>`).join('')}
               ${bgmKind === 'custom' ? '<span class="pill active">🎵 내 BGM</span>' : ''}
             </div>
+            ${bgmKind !== 'none' ? `<p class="hint tiny bgm-bpm-line" style="margin:8px 0 0">${bgmKind === 'custom'
+              ? `🥁 BPM <b>${bgmBpm > 0 ? bgmBpm : '?'}</b> <span class="muted">(${bgmBpmSource}${bgm.confidence || bgm.bpm_confidence ? ' · 신뢰도 ' + Number(bgm.confidence || bgm.bpm_confidence).toFixed(2) : ''}${bgmBpmAuto > 0 && bgm.bpm_source === 'manual' ? ` · 자동 추정 ${bgmBpmAuto}` : ''})</span>
+                ${bgmBpm > 0 ? '' : ' — BPM을 직접 입력하거나 다시 업로드해 주세요.'}`
+              : `🥁 ${bgmPresetMeta.bpm ? `<b>${bgmPresetMeta.bpm} BPM</b> · ` : '비트 없음 · '}${esc(bgmPresetMeta.mood || '')}`}</p>` : ''}
+            ${bgmKind === 'custom' ? `<div class="btn-row" style="margin-top:8px">
+              <label class="hint tiny" style="margin:0;display:flex;align-items:center;gap:6px">🥁 BPM 수동 보정
+                <input id="bgm-bpm-input" class="input" type="number" step="0.1" min="40" max="220" value="${bgmBpm > 0 ? bgmBpm : ''}" placeholder="예: 124" style="width:110px"></label>
+              <button class="btn sm" data-action="apply-bgm-bpm">적용</button>
+              <button class="btn sm" data-action="reset-bgm-bpm" title="업로드 시 자동 추정한 BPM으로 되돌립니다">↺ 자동 추정값</button>
+            </div>` : ''}
             <div class="btn-row" style="margin-top:8px">
               <button class="btn sm" data-action="pick-bgm-file">📁 내 BGM 업로드 (.mp3 / .wav)</button>
-              <span class="hint tiny" style="margin:0">${bgmKind === 'custom' && bgm.file ? esc(bgm.file) : '무료 내장 BGM은 ffmpeg로 자동 생성·캐시됩니다'}</span>
+              <span class="hint tiny" style="margin:0">${bgmKind === 'custom' && bgm.file ? esc(bgm.file) : '무료 내장 BGM은 ffmpeg로 자동 생성·캐시 · 업로드 시 BPM 자동 추정'}</span>
               <input type="file" id="bgm-file-input" accept=".mp3,.wav,audio/mpeg,audio/wav" hidden>
             </div>
             ${bgmPreview ? `<audio class="bgm-preview" controls preload="none" src="${bgmPreview}"></audio>` : ''}
@@ -1024,14 +1247,17 @@
             <div class="stat"><div class="k">코덱</div><div class="v">${esc(String(f.video_codec || 'h264').toUpperCase())} · ${esc(String(f.audio_codec || 'aac').toUpperCase())}</div></div>
             <div class="stat"><div class="k">파일 크기</div><div class="v">${(Number(f.size || 0) / 1024 / 1024).toFixed(1)}MB</div></div>
           </div>
-          <p class="hint tiny" style="margin:-4px 0 10px">적용된 옵션 · 화면-자막 <b>${f.sync ? '1:1 동기화' : '기본 배분'}</b>${(f.transitions && f.transitions.length) ? ` · 전환 <b>${esc(f.transitions.join(' → '))}</b>` : ''} · 컷 포인트 태그 <b>${f.show_hint_tags ? 'ON' : 'OFF'}</b> · 상단 진행 바 <b>${f.show_progress ? 'ON' : 'OFF'}</b> · 전환 효과음 <b>${f.sfx_whoosh ? 'ON' : 'OFF'}</b> · 컷 리듬 <b>${esc((((state.settings && state.settings.pacings) || DEFAULT_PACINGS).find((x) => x.id === f.pacing) || {}).label || f.pacing || '-')}</b> · 색감 <b>${esc((((state.settings && state.settings.color_grades) || DEFAULT_GRADES).find((x) => x.id === f.color_grade) || {}).label || f.color_grade || '-')}</b> · 오프닝 2단 훅 배너 <b>${f.hook_banner ? 'ON' : 'OFF'}${f.hook_title ? ' (' + esc(f.hook_title) + (f.hook_sub ? ' / ' + esc(f.hook_sub) : '') + ')' : ''}</b> · BGM <b>${esc(f.bgm_kind && f.bgm_kind !== 'none' ? (bgmPresets.find((x) => x.id === f.bgm_kind) || {}).label || f.bgm_kind : '없음')}</b>${f.bgm_kind && f.bgm_kind !== 'none' ? ' · ' + Number(f.bgm_volume_db || -18) + 'dB' : ''}</p>
+          <p class="hint tiny" style="margin:-4px 0 10px">적용된 옵션 · 화면-자막 <b>${f.sync ? '1:1 동기화' : '기본 배분'}</b>${(f.transitions && f.transitions.length) ? ` · 전환 <b>${esc(f.transitions.join(' → '))}</b>` : ''} · 컷 포인트 태그 <b>${f.show_hint_tags ? 'ON' : 'OFF'}</b> · 상단 진행 바 <b>${f.show_progress ? 'ON' : 'OFF'}</b> · 전환 효과음 <b>${f.sfx_kind && f.sfx_kind !== 'none' ? esc(((sfxPresets().find((x) => x.id === f.sfx_kind) || {}).label) || f.sfx_kind) : '없음'}</b> · 컷 리듬 <b>${esc((((state.settings && state.settings.pacings) || DEFAULT_PACINGS).find((x) => x.id === f.pacing) || {}).label || f.pacing || '-')}</b> · 색감 <b>${esc((((state.settings && state.settings.color_grades) || DEFAULT_GRADES).find((x) => x.id === f.color_grade) || {}).label || f.color_grade || '-')}</b> · 오프닝 2단 훅 배너 <b>${f.hook_banner ? 'ON' : 'OFF'}${f.hook_title ? ' (' + esc(f.hook_title) + (f.hook_sub ? ' / ' + esc(f.hook_sub) : '') + ')' : ''}</b> · BGM <b>${esc(f.bgm_kind && f.bgm_kind !== 'none' ? (bgmPresets.find((x) => x.id === f.bgm_kind) || {}).label || f.bgm_kind : '없음')}</b>${f.bgm_kind && f.bgm_kind !== 'none' ? ' · ' + Number(f.bgm_volume_db || -18) + 'dB' + (Number(f.bgm_bpm) > 0 ? ' · ' + Number(f.bgm_bpm) + 'BPM' : '') : ''}${f.beat_snap && f.beat_snap.applied ? ' · 비트 맞춤 <b>' + Number(f.beat_snap.beats) + '박 경계 ON</b>' : ''} · 자막 <b>${esc(((subtitleStyles().find((x) => x.id === f.subtitle_style) || {}).label) || f.subtitle_style || '-')}</b> · 카라오케 <b>${f.karaoke ? 'ON' : 'OFF'}</b> · 언어 <b>${esc(langMeta(f.language || 'ko').short)}</b>${(f.clip_audio && f.clip_audio.clips && f.clip_audio.clips.length) ? ` · 클립 원음 <b>ON (${f.clip_audio.clips.map((n) => '#' + n).join(', ')} · ${Number(f.clip_audio.duck_db || -10)}dB)</b>` : ''}${(f.graphics && f.graphics.length) ? ` · 정보 그래픽 <b>${f.graphics.map((g) => esc((graphicTemplates().find((t) => t.id === g.template) || {}).label || g.template)).join(', ')}</b>` : ''}</p>
           <div class="btn-row">
             <a class="btn primary big" href="${p.urls.download_final}" download>⬇ MP4 다운로드</a>
+            <a class="btn coral" href="${p.urls.cover}" download title="완성 MP4에서 추출한 1080×1920 커버 썸네일 PNG">🖼️ 썸네일 PNG 저장</a>
+            <a class="btn coral" href="${p.urls.package}" download title="완성 MP4 + 커버 PNG + metadata.txt(캡션·해시태그·훅) 묶음 ZIP">📦 업로드 패키지 ZIP</a>
             <button class="btn" data-action="copy-script">📋 대본 복사</button>
             <button class="btn" data-action="copy-hashtags">#️⃣ 해시태그 복사</button>
             <a class="btn" href="${p.urls.srt}" download>SRT 자막</a>
             <a class="btn" href="${p.urls.ass}" download>ASS 자막</a>
           </div>
+          <p class="hint tiny" style="margin:8px 0 0">📦 업로드 패키지에는 <b>완성 MP4 · cover.png(1080×1920) · metadata.txt</b>(오프닝 훅·대본·해시태그·플랫폼별 캡션·적용 옵션)가 들어 있습니다.</p>
         </section>` : ''}
 
         <div class="btn-row">
@@ -1405,6 +1631,7 @@
           id: x.id, tag: x.tag, selected: x.selected, camera: x.camera, effect: x.effect,
           people: x.people, excluded: x.excluded, duration: x.duration,
           scene_type: x.scene_type || '기타', caption_hint: x.caption_hint || '', clip_engine: x.clip_engine || '',
+          speed: Number(x.speed) || 1, clip_audio: x.clip_audio || '', enhance: Boolean(x.enhance),
         }));
         const r = await api(`/api/projects/${p.id}/photos`, { method: 'PATCH', json: { photos: payload } });
         if (state.project && state.project.id === r.project.id) {
@@ -1509,6 +1736,8 @@
           hook_sub: sc.hook_sub || '',
           hook_title_enabled: sc.hook_title_enabled !== false,
           hook_style: sc.hook_style || 'curiosity',
+          language: sc.language || 'ko',
+          format_template: sc.format_template || 'curiosity_gap',
         },
       });
       updateProject(r.project);
@@ -1539,6 +1768,8 @@
     }
     state.scriptProvider = provider;
     const hookStyle = (p.script && p.script.hook_style) || 'curiosity';
+    const lang = projLang();
+    const fmt = (p.script && p.script.format_template) || 'curiosity_gap';
     const busyMsg = provider === 'openai'
       ? '🤖 OpenAI GPT가 사진·동영상 프레임을 보고 대본을 쓰고 있어요…'
       : provider === 'gemini'
@@ -1546,12 +1777,100 @@
         : '📝 무료 공식으로 대본을 쓰고 있어요…';
     await withBusy(busyMsg, async () => {
       try {
-        const r = await api(`/api/projects/${p.id}/script/generate`, { method: 'POST', json: { provider, hook_style: hookStyle } });
+        const r = await api(`/api/projects/${p.id}/script/generate`, { method: 'POST', json: { provider, hook_style: hookStyle, language: lang, format_template: fmt } });
         updateProject(r.project);
         const nm = provider === 'openai' ? 'OpenAI GPT' : provider === 'gemini' ? 'Gemini' : '무료 공식';
         toast(`✍️ ${nm}으로 대본 ${(r.project.script.lines || []).length}줄을 생성했어요.`, 'success');
       } catch (e) { toast(e.message, 'error', 6500); }
     });
+    render();
+  }
+
+  async function pickLanguage(lang) {
+    const p = state.project;
+    if (!p || !lang || projLang() === lang) return;
+    let provider = state.scriptProvider || (p.script && p.script.provider) || 'free';
+    const info = state.settings && state.settings.providers && state.settings.providers.llm && state.settings.providers.llm[provider];
+    if (info && !info.available) provider = 'free';
+    const hookStyle = (p.script && p.script.hook_style) || 'curiosity';
+    const fmt = (p.script && p.script.format_template) || 'curiosity_gap';
+    const lm = langMeta(lang);
+    await saveScriptNow(true);
+    await withBusy(`${lm.flag} ${lm.label}로 언어를 바꾸고 대본을 다시 쓰고 있어요…`, async () => {
+      try {
+        const u = await api(`/api/projects/${p.id}/script/update`, { method: 'POST', json: { language: lang } });
+        updateProject(u.project);
+        const r = await api(`/api/projects/${p.id}/script/generate`, { method: 'POST', json: { provider, hook_style: hookStyle, language: lang, format_template: fmt } });
+        updateProject(r.project);
+        toast(`${lm.flag} ${lm.label}(${lm.short})로 대본을 다시 썼어요. TTS 목소리도 ${lm.default_voice}로 바뀌었어요 — 대본실에서 [음성·자막 생성]을 실행하세요.`, 'success', 5600);
+      } catch (e) { toast(e.message, 'error', 6500); }
+    });
+    render();
+  }
+
+  async function pickFormatTemplate(fmt) {
+    const p = state.project;
+    if (!p || !fmt) return;
+    let provider = state.scriptProvider || (p.script && p.script.provider) || 'free';
+    const info = state.settings && state.settings.providers && state.settings.providers.llm && state.settings.providers.llm[provider];
+    if (info && !info.available) provider = 'free';
+    const hookStyle = (p.script && p.script.hook_style) || 'curiosity';
+    const lang = projLang();
+    if (fmt === ((p.script && p.script.format_template) || 'curiosity_gap')) return;
+    await saveScriptNow(true);
+    await withBusy('선택한 포맷 템플릿으로 대본을 다시 쓰고 있어요…', async () => {
+      try {
+        const r = await api(`/api/projects/${p.id}/script/generate`, { method: 'POST', json: { provider, hook_style: hookStyle, language: lang, format_template: fmt } });
+        updateProject(r.project);
+        const meta = formatTemplates().find((f) => f.id === fmt) || {};
+        toast(`📐 ${meta.icon || ''} ${meta.label || fmt} 포맷으로 새로 만들었어요.`, 'success', 4200);
+      } catch (e) { toast(e.message, 'error', 6000); }
+    });
+    render();
+  }
+
+  async function patchSubtitleSettings(patch, msg) {
+    const p = state.project;
+    if (!p) return;
+    try {
+      const r = await api(`/api/projects/${p.id}/script/update`, { method: 'POST', json: { tts: patch } });
+      updateProject(r.project);
+      if (msg) toast(msg, 'success', 4200);
+    } catch (e) { toast(e.message, 'error'); }
+    render();
+  }
+
+  async function saveGraphics(items, msg) {
+    const p = state.project;
+    if (!p) return;
+    try {
+      const r = await api(`/api/projects/${p.id}/graphics`, { method: 'PUT', json: { items } });
+      updateProject(r.project);
+      if (msg) toast(msg, 'success');
+    } catch (e) { toast(e.message, 'error', 6000); }
+    render();
+  }
+
+  function addGraphic() {
+    const p = state.project;
+    if (!p) return;
+    const d = graphicDraftState();
+    const tsel = $('#graphic-target');
+    if (tsel) d.target = tsel.value;
+    const items = ((p.graphics && p.graphics.items) || []).slice();
+    items.push({ template: d.template, target: d.target || 'all', fields: { ...(d.fields || {}) }, enabled: true });
+    saveGraphics(items, '🏷️ 정보 그래픽을 추가했어요. 최종 합성 때 오버레이됩니다.');
+  }
+
+  async function setBgmBpm(value, reset = false) {
+    const p = state.project;
+    if (!p) return;
+    try {
+      const r = await api(`/api/projects/${p.id}/bgm`, { method: 'PATCH', json: reset ? { bpm: 0 } : { bpm: Number(value) } });
+      updateProject(r.project);
+      const bgm = (r.project.tts && r.project.tts.bgm) || {};
+      toast(reset ? `↺ 자동 추정 BPM ${bgm.bpm_auto || '?'}로 되돌렸어요.` : `🥁 BGM BPM을 ${bgm.bpm}로 보정했어요. 비트 맞춤에 이 값이 쓰입니다.`, 'success');
+    } catch (e) { toast(e.message, 'error'); }
     render();
   }
 
@@ -1561,10 +1880,12 @@
     const provider = state.scriptProvider || (p.script && p.script.provider) || 'free';
     const info = state.settings && state.settings.providers && state.settings.providers.llm && state.settings.providers.llm[provider];
     if (info && !info.available) { toast('이 대본 엔진은 API 키가 필요해요. 설정에서 키를 입력해 주세요.', 'warn'); return; }
+    const lang = projLang();
+    const fmt = (p.script && p.script.format_template) || 'curiosity_gap';
     await saveScriptNow(true);
     await withBusy('선택한 훅 스타일로 오프닝 타이틀·3단계 대본·캡션을 다시 쓰고 있어요…', async () => {
       try {
-        const r = await api(`/api/projects/${p.id}/script/generate`, { method: 'POST', json: { provider, hook_style: style } });
+        const r = await api(`/api/projects/${p.id}/script/generate`, { method: 'POST', json: { provider, hook_style: style, language: lang, format_template: fmt } });
         updateProject(r.project);
         const meta = (((state.settings && state.settings.hook_styles) || DEFAULT_HOOK_STYLES).find((h) => h.id === style) || {});
         toast(`🔥 ${meta.label || style} 훅으로 새로 만들었어요 · “${r.project.script.hook_title}” / “${r.project.script.hook_sub || ''}”`, 'success', 5200);
@@ -1591,7 +1912,8 @@
       const r = await api(`/api/projects/${p.id}/bgm`, { method: 'PATCH', json: { kind } });
       updateProject(r.project);
       const preset = (((state.settings && state.settings.bgm_presets) || DEFAULT_BGM_PRESETS).find((x) => x.id === kind) || {});
-      toast(kind === 'none' ? '🔇 BGM 없음 (음성만)' : `🎵 BGM: ${preset.label || kind} — 합성할 때 자동 -18dB로 믹싱돼요`, 'success');
+      const bpmTxt = preset.bpm ? ` · ${preset.bpm} BPM` : '';
+      toast(kind === 'none' ? '🔇 BGM 없음 (음성만)' : `🎵 BGM: ${preset.label || kind}${bpmTxt} — 합성할 때 자동 -18dB로 믹싱돼요`, 'success');
     } catch (e) { toast(e.message, 'error'); }
     render();
   }
@@ -1606,7 +1928,10 @@
       fd.append('file', file);
       const r = await api(`/api/projects/${p.id}/bgm/upload`, { method: 'POST', form: fd });
       updateProject(r.project);
-      toast('🎵 내 BGM이 업로드되었어요. 합성할 때 -18dB로 믹싱됩니다.', 'success');
+      const bpm = Number(r.bpm || 0);
+      toast(bpm > 0
+        ? `🎵 내 BGM 업로드 완료 · BPM 자동 추정 ${bpm} (신뢰도 ${Number(r.bpm_confidence || 0).toFixed(2)}) — 틀리면 BPM을 직접 보정하세요.`
+        : '🎵 내 BGM이 업로드되었어요. BPM을 자동 추정하지 못했으니 직접 입력해 주세요.', bpm > 0 ? 'success' : 'warn', 5200);
     } catch (e) { toast(e.message, 'error', 6000); }
     finally { hideBusy(); }
     render();
@@ -1639,13 +1964,21 @@
     const hint = $('#opt-hint') ? $('#opt-hint').checked : true;
     const progress = $('#opt-progress') ? $('#opt-progress').checked : true;
     const whoosh = $('#opt-whoosh') ? $('#opt-whoosh').checked : true;
-    state.finalOpts = { burn, ad, hint, progress, whoosh };
-    await withBusy('컷 길이를 음성에 맞춰 재정렬하고 자막·전환·광고 표시·진행 바·우쉬 효과음을 입혀 최종 영상을 합성하고 있어요…\n(약 30~60초 걸려요)', async () => {
+    const sfx = $('#opt-sfx') ? $('#opt-sfx').value : (state.finalOpts.sfx || 'whoosh');
+    state.finalOpts = { burn, ad, hint, progress, whoosh, sfx };
+    await withBusy('컷 길이를 음성에 맞춰 재정렬하고 자막·전환·광고 표시·진행 바·효과음·그래픽을 입혀 최종 영상을 합성하고 있어요…\n(약 30~60초 걸려요)', async () => {
       try {
-        const r = await api(`/api/projects/${p.id}/final/compose`, { method: 'POST', json: { burn_subtitles: burn, show_ad: ad, show_hint_tags: hint, show_progress: progress, show_whoosh: whoosh } });
+        const sfxPersist = whoosh ? sfx : 'none';
+        if (((p.video && p.video.sfx_kind) || 'whoosh') !== sfxPersist) {
+          try {
+            const o = await api(`/api/projects/${p.id}/video/options`, { method: 'PATCH', json: { sfx_kind: sfxPersist } });
+            updateProject(o.project);
+          } catch (_) { /* 설정 저장 실패는 합성에 치명적이지 않음 */ }
+        }
+        const r = await api(`/api/projects/${p.id}/final/compose`, { method: 'POST', json: { burn_subtitles: burn, show_ad: ad, show_hint_tags: hint, show_progress: progress, show_whoosh: whoosh, sfx_kind: sfxPersist } });
         updateProject(r.project);
         await refreshProjects();
-        toast('🎉 최종 영상이 완성되었습니다!', 'success');
+        toast('🎉 최종 영상이 완성되었습니다! 커버 PNG·업로드 패키지 ZIP도 준비됐어요.', 'success');
       } catch (e) { toast(e.message, 'error', 7000); }
     });
     render();
@@ -1788,6 +2121,71 @@
         if (ph) { ph.people = !ph.people; render(); schedulePhotoSave(); }
         return;
       }
+      case 'toggle-enhance': {
+        const ph = state.project.photos.find((x) => x.id === pid);
+        if (ph) { ph.enhance = !ph.enhance; render(); schedulePhotoSave(); }
+        return;
+      }
+      case 'toggle-enhance-all': {
+        const imgs = (state.project.photos || []).filter((x) => x.kind !== 'video');
+        if (!imgs.length) { toast('화질 보강할 사진이 없습니다.', 'warn'); return; }
+        const allOn = imgs.every((x) => x.enhance);
+        imgs.forEach((x) => { x.enhance = !allOn; });
+        render();
+        schedulePhotoSave(true);
+        toast(allOn ? '✨ 전체 사진 화질 보강을 껐어요.' : '✨ 전체 사진 화질 보강을 켰어요 (hqdn3d + 강한 unsharp).', 'success');
+        return;
+      }
+      case 'pick-language': pickLanguage(el.dataset.lang); return;
+      case 'pick-format': pickFormatTemplate(el.dataset.format); return;
+      case 'toggle-snap': {
+        const v = state.project.video || {};
+        patchVideoOptions({ snap_to_beat: !v.snap_to_beat }, !v.snap_to_beat ? '🥁 비트 맞춤(Snap to Beat)을 켰어요 — 대본실에서 [음성·자막 생성]을 다시 실행하면 타임라인에 적용됩니다.' : '비트 맞춤을 껐어요.');
+        return;
+      }
+      case 'pick-snap-beats': {
+        const b = Number(el.dataset.beats) || 4;
+        patchVideoOptions({ snap_beats: b, snap_to_beat: true }, `🥁 비트 맞춤 간격을 ${b === 2 ? '2박' : '4박(1마디)'} 경계로 맞췄어요. 대본실에서 [음성·자막 생성]을 다시 실행하세요.`);
+        return;
+      }
+      case 'toggle-keep-audio': {
+        const v = state.project.video || {};
+        patchVideoOptions({ keep_clip_audio: !v.keep_clip_audio }, !v.keep_clip_audio ? '🎙 클립 원음 유지를 켰어요 — 동영상 클립 현장음을 -10dB 덕킹해 믹싱합니다.' : '🎙 클립 원음 유지를 껐어요.');
+        return;
+      }
+      case 'pick-subtitle-style': {
+        const st = el.dataset.style;
+        patchSubtitleSettings({ subtitle_style: st }, `🎨 자막 스타일을 “${(subtitleStyles().find((x) => x.id === st) || {}).label || st}”로 바꿨어요. (음성 재생성 없이 즉시 반영)`);
+        return;
+      }
+      case 'pick-graphic-template': {
+        const d = graphicDraftState();
+        const tmpl = graphicTemplates().find((t) => t.id === el.dataset.template) || graphicTemplates()[0];
+        d.template = tmpl.id;
+        d.fields = {};
+        (tmpl.fields || []).forEach((f) => { d.fields[f.key] = f.default || ''; });
+        render();
+        return;
+      }
+      case 'add-graphic': addGraphic(); return;
+      case 'remove-graphic': {
+        const items = (((state.project.graphics && state.project.graphics.items) || [])).filter((g) => g.id !== el.dataset.id);
+        saveGraphics(items, '🏷️ 정보 그래픽을 삭제했어요.');
+        return;
+      }
+      case 'toggle-graphic': {
+        const items = (((state.project.graphics && state.project.graphics.items) || [])).map((g) => g.id === el.dataset.id ? { ...g, enabled: g.enabled === false } : g);
+        saveGraphics(items);
+        return;
+      }
+      case 'apply-bgm-bpm': {
+        const inp = $('#bgm-bpm-input');
+        const val = inp ? Number(inp.value) : 0;
+        if (!val || val < 40 || val > 220) { toast('BPM은 40~220 사이 숫자로 입력해 주세요.', 'warn'); return; }
+        setBgmBpm(val, false);
+        return;
+      }
+      case 'reset-bgm-bpm': setBgmBpm(0, true); return;
       case 'toggle-exclude': {
         const ph = state.project.photos.find((x) => x.id === pid);
         if (ph) { ph.excluded = !ph.excluded; if (ph.excluded) ph.selected = false; render(); schedulePhotoSave(); }
@@ -1921,13 +2319,28 @@
       return;
     }
     if (el.id === 'hook-title-input') {
-      state.project.script.hook_title = el.value.slice(0, 15);
+      const tmax = langMeta(projLang()).title_max || 15;
+      state.project.script.hook_title = el.value.slice(0, tmax);
       await saveScriptNow(true);
       return;
     }
     if (el.id === 'hook-sub-input') {
-      state.project.script.hook_sub = el.value.slice(0, 18);
+      const smax = langMeta(projLang()).sub_max || 18;
+      state.project.script.hook_sub = el.value.slice(0, smax);
       await saveScriptNow(true);
+      return;
+    }
+    if (el.id === 'tts-karaoke') {
+      state.project.tts.karaoke = el.checked;
+      await patchSubtitleSettings({ karaoke: el.checked }, el.checked ? '💬 단어별 카라오케 자막을 켰어요.' : '카라오케 자막을 껐어요.');
+      return;
+    }
+    if (el.id === 'opt-sfx') {
+      state.finalOpts.sfx = el.value;
+      return;
+    }
+    if (el.id === 'graphic-target') {
+      graphicDraftState().target = el.value;
       return;
     }
     if (el.id === 'project-title') {
@@ -1974,6 +2387,7 @@
         hint: $('#opt-hint') ? $('#opt-hint').checked : true,
         progress: $('#opt-progress') ? $('#opt-progress').checked : true,
         whoosh: $('#opt-whoosh') ? $('#opt-whoosh').checked : true,
+        sfx: $('#opt-sfx') ? $('#opt-sfx').value : (state.finalOpts.sfx || 'whoosh'),
       };
       return;
     }
@@ -2040,7 +2454,7 @@
     }
     if (el.dataset.field) {
       const f = el.dataset.field;
-      if (f === 'duration') ph.duration = parseFloat(el.value);
+      if (f === 'duration' || f === 'speed') ph[f] = parseFloat(el.value) || (f === 'speed' ? 1 : 3);
       else ph[f] = el.value;
       render();
       schedulePhotoSave();
@@ -2050,6 +2464,12 @@
 
   function onInput(e) {
     const el = e.target;
+    if (el.dataset && el.dataset.graphicField) {
+      const d = graphicDraftState();
+      d.fields = d.fields || {};
+      d.fields[el.dataset.graphicField] = el.value;
+      return;
+    }
     if (el.id === 'memo-input') {
       if (state.project) state.project.analysis.memo = el.value;
       return;
@@ -2079,18 +2499,20 @@
     }
     if (el.id === 'hook-title-input') {
       if (state.project) {
-        state.project.script.hook_title = el.value.slice(0, 15);
+        const tmax = langMeta(projLang()).title_max || 15;
+        state.project.script.hook_title = el.value.slice(0, tmax);
         const cnt = $('#hook-title-count');
-        if (cnt) cnt.textContent = `${el.value.slice(0, 15).length}/15`;
+        if (cnt) cnt.textContent = `${el.value.slice(0, tmax).length}/${tmax}`;
         scheduleScriptSave();
       }
       return;
     }
     if (el.id === 'hook-sub-input') {
       if (state.project) {
-        state.project.script.hook_sub = el.value.slice(0, 18);
+        const smax = langMeta(projLang()).sub_max || 18;
+        state.project.script.hook_sub = el.value.slice(0, smax);
         const cnt = $('#hook-sub-count');
-        if (cnt) cnt.textContent = `${el.value.slice(0, 18).length}/18`;
+        if (cnt) cnt.textContent = `${el.value.slice(0, smax).length}/${smax}`;
         scheduleScriptSave();
       }
       return;

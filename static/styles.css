@@ -713,3 +713,31 @@ select.input { appearance: none; padding-right: 30px;
 .viral-check li.ok .mk { background: #dff5e6; color: #16803c; }
 .viral-check li.warn .mk { background: #fff0d6; color: #b26300; }
 .viral-check li.warn { color: #8a4b00; font-weight: 700; }
+
+/* ============================================================ v1.6.0 버전 배지 · 정보 그래픽 · 비트 스냅 · SFX */
+.version-badge {
+  display: inline-flex; align-items: center; padding: 5px 10px; border-radius: 999px;
+  background: rgba(14,124,134,.12); color: #0b6b73; font-weight: 800; font-size: 12px;
+  border: 1px solid rgba(14,124,134,.28); letter-spacing: .3px;
+}
+.beat-card .style-row { align-items: flex-start; }
+.substyle-box { padding: 12px 14px; border-radius: 14px; background: rgba(14,124,134,.05); border: 1px dashed rgba(14,124,134,.25); }
+.graphic-fields {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin-top: 10px;
+}
+.graphic-fields .field-label { display: flex; flex-direction: column; gap: 4px; font-weight: 700; font-size: 12.5px; }
+.graphic-list { list-style: none; padding: 0; margin: 12px 0 0; display: flex; flex-direction: column; gap: 8px; }
+.graphic-list li {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 12px; border-radius: 12px; background: #fff; border: 1px solid rgba(15,23,42,.1);
+  font-size: 13px;
+}
+.graphic-list li.off { opacity: .55; }
+.graphic-list .btn-row { gap: 6px; }
+.sfx-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.bgm-bpm-line .muted { color: var(--muted); font-weight: 600; }
+.toggle-btn.enhance.on { background: #0e7c86; color: #fff; border-color: #0e7c86; }
+@media (max-width: 720px) {
+  .graphic-fields { grid-template-columns: 1fr; }
+  .graphic-list li { flex-direction: column; align-items: flex-start; }
+}

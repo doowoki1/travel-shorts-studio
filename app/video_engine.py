@@ -269,36 +269,37 @@ def _sparkle_inputs(rng: random.Random) -> list[dict[str, Any]]:
 
 def _render_video_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, dur: float,
                        color_grade: str | None = None, log: list[str] | None = None,
-                       src_rel: str | None = None, flow: bool = False) -> dict[str, Any]:
-    """업로드한 짧은 동영상 클립 / Google Flow 결과 영상 → 9:16 세로 크롭 + 트리밍으로 컷 길이를 맞춤.
+                       src_rel: str | None = None, flow: bool = False,
+                       keep_audio: bool = False) -> dict[str, Any]:
+    """업로드한 동영상 클립 / Google Flow 결과 영상 → 9:16 세로 크롭 + 트리밍으로 컷 길이를 맞춤.
 
-    - 일반 동영상 클립: 최대 3.5초 구간을 배속/슬로우로 컷 길이에 맞춤
-    - Flow 영상(flow=True): 원본이 컷보다 길면 앞에서부터 실시간(1x)으로 컷 길이만큼만 트리밍
+    v1.6.0:
+    - 원본 사용 한도를 3.5초 → 최대 8초(컷 길이·속도에 맞춤)로 완화
+    - 컷별 속도 조절(0.5× 슬로우 ~ 2.0× 배속, photo['speed'])
+    - `클립 원음 유지`(keep_audio)가 켜지면 클립 오디오를 살려(배속은 atempo로 피치 유지) AAC로 저장
     """
     src = project_dir / (src_rel or photo["file"])
     if not src.exists():
         raise FileNotFoundError(f"동영상 파일이 없습니다: {src_rel or photo['file']}")
     info = probe_media(src)
     src_dur = float(info.get("duration") or 0.0)
-    if flow:
-        max_src = float(config.FLOW_CLIP_MAX_SOURCE)
-        if src_dur >= dur:
-            use_src = min(src_dur, max(max_src, dur))
-            use_src = dur
-            factor = 1.0
-        else:
-            use_src = max(min(src_dur if src_dur > 0 else dur, max_src), 0.2)
-            factor = max(dur / use_src, 0.05)
-    else:
-        max_src = float(config.VIDEO_CLIP_MAX_SOURCE)
-        use_src = min(src_dur if src_dur > 0 else max_src, max_src)
-        use_src = max(use_src, 0.2)
-        factor = max(dur / use_src, 0.05)      # 1보다 크면 슬로우, 작으면 배속
+    try:
+        speed = float(photo.get("speed") or 1.0)
+    except (TypeError, ValueError):
+        speed = 1.0
+    speed = min(max(speed, config.CLIP_SPEED_MIN), config.CLIP_SPEED_MAX)
+    max_src = float(config.FLOW_CLIP_MAX_SOURCE if flow else config.VIDEO_CLIP_MAX_SOURCE)
+    nominal = max(dur * speed, 0.2)        # 이 속도로 채우는 데 필요한 원본 길이
+    src_avail = src_dur if src_dur > 0 else nominal
+    use_src = max(min(src_avail, max_src, nominal), 0.2)
+    factor = max(min(dur / use_src, 8.0), 0.125)   # PTS 배율(>1 느리게, <1 빠르게)
     frames = max(2, int(round(dur * config.FPS)))
     grade_id = color_grade if color_grade in COLOR_GRADES else "none"
     grade = grade_filter(grade_id)
     grade_chain = f"{grade}," if grade else ""
-    fc = (
+    src_has_audio = bool(info.get("has_audio")) and bool(keep_audio)
+
+    video_chain = (
         f"[0:v]trim=start=0:duration={use_src:.3f},setpts=PTS-STARTPTS,"
         f"setpts=PTS*{factor:.5f},fps={config.FPS},"
         f"scale={config.VIDEO_W}:{config.VIDEO_H}:force_original_aspect_ratio=increase:flags=lanczos,"
@@ -306,31 +307,57 @@ def _render_video_clip(project_dir: Path, photo: dict[str, Any], out_path: Path,
         f"unsharp=5:5:0.5:5:5:0.0,tpad=stop_mode=clone:stop_duration=0.5,"
         f"trim=duration={dur:.4f},setpts=PTS-STARTPTS,format=yuv420p[vout]"
     )
+    video_plain = (
+        f"[0:v]trim=start=0:duration={use_src:.3f},setpts=PTS-STARTPTS,setpts=PTS*{factor:.5f},fps={config.FPS},"
+        f"scale={config.VIDEO_W}:{config.VIDEO_H}:force_original_aspect_ratio=increase:flags=lanczos,"
+        f"crop={config.VIDEO_W}:{config.VIDEO_H},tpad=stop_mode=clone:stop_duration=0.5,"
+        f"trim=duration={dur:.4f},setpts=PTS-STARTPTS,format=yuv420p[vout]"
+    )
+
+    def _audio_chain() -> str:
+        # 영상 PTS 배율 factor → 오디오 재생 속도는 1/factor (피치 유지 atempo)
+        tempo = 1.0 / factor
+        chain = _atempo_chain(tempo)
+        return (
+            f";[0:a]atrim=start=0:duration={use_src:.3f},asetpts=PTS-STARTPTS,{chain},"
+            f"aresample={config.AUDIO_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"apad,atrim=0:{dur:.4f},asetpts=PTS-STARTPTS,"
+            f"afade=t=out:st={max(dur - 0.08, 0.0):.3f}:d=0.08[aout]"
+        )
+
+    def _build_args(vfc: str, with_audio: bool) -> list[str]:
+        fc = vfc + (_audio_chain() if with_audio else "")
+        a = ["-y", "-i", str(src), "-filter_complex", fc, "-map", "[vout]"]
+        if with_audio:
+            a += ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k", "-ar", str(config.AUDIO_RATE), "-ac", "2"]
+        else:
+            a += ["-an"]
+        a += ["-frames:v", str(frames), "-r", str(config.FPS), "-c:v", "libx264", "-preset", "fast",
+              "-crf", "19", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)]
+        return a
+
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    args = ["-y", "-i", str(src), "-filter_complex", fc, "-map", "[vout]",
-            "-frames:v", str(frames), "-r", str(config.FPS), "-c:v", "libx264", "-preset", "fast",
-            "-crf", "19", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an", str(out_path)]
+    audio_ok = src_has_audio
     try:
-        run_ffmpeg(args, timeout=300)
+        run_ffmpeg(_build_args(video_chain, src_has_audio), timeout=300)
     except FFmpegRunError:
-        # 색감·필터 실패 시 기본 크롭으로 재시도
         if log is not None:
             log.append(f"video clip render failed ({photo.get('id')}); retry plain")
-        fc_plain = (
-            f"[0:v]trim=start=0:duration={use_src:.3f},setpts=PTS-STARTPTS,setpts=PTS*{factor:.5f},fps={config.FPS},"
-            f"scale={config.VIDEO_W}:{config.VIDEO_H}:force_original_aspect_ratio=increase:flags=lanczos,"
-            f"crop={config.VIDEO_W}:{config.VIDEO_H},tpad=stop_mode=clone:stop_duration=0.5,"
-            f"trim=duration={dur:.4f},setpts=PTS-STARTPTS,format=yuv420p[vout]"
-        )
-        args = ["-y", "-i", str(src), "-filter_complex", fc_plain, "-map", "[vout]",
-                "-frames:v", str(frames), "-r", str(config.FPS), "-c:v", "libx264", "-preset", "fast",
-                "-crf", "19", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an", str(out_path)]
-        run_ffmpeg(args, timeout=300)
-    info = probe_media(out_path)
+        try:
+            run_ffmpeg(_build_args(video_plain, src_has_audio), timeout=300)
+        except FFmpegRunError:
+            if src_has_audio:
+                if log is not None:
+                    log.append(f"video clip audio mix failed ({photo.get('id')}); retry silent")
+                run_ffmpeg(_build_args(video_plain, False), timeout=300)
+                audio_ok = False
+            else:
+                raise
+    info_out = probe_media(out_path)
     return {
         "photo_id": photo.get("id"),
         "file": str(out_path.relative_to(project_dir)).replace("\\", "/"),
-        "duration": round(float(info.get("duration") or dur), 3),
+        "duration": round(float(info_out.get("duration") or dur), 3),
         "camera": "flow_video" if flow else "video",
         "effect": "none",
         "people": False,
@@ -339,22 +366,51 @@ def _render_video_clip(project_dir: Path, photo: dict[str, Any], out_path: Path,
         "kind": "video",
         "flow_video": bool(flow),
         "src_used": round(use_src, 3),
-        "speed": round(factor, 3),
+        "speed": round(speed, 3),
+        "time_factor": round(factor, 4),
+        "keep_audio": bool(audio_ok),
+        "has_audio": bool(info_out.get("has_audio")),
     }
+
+
+def _atempo_chain(ratio: float) -> str:
+    """atempo 체인 — 0.5~2.0 범위를 벗어나는 배율도 여러 단계로 안전하게 표현."""
+    r = min(max(float(ratio), 0.125), 8.0)
+    parts: list[str] = []
+    while r > 2.0:
+        parts.append("atempo=2.0")
+        r /= 2.0
+    while r < 0.5:
+        parts.append("atempo=0.5")
+        r /= 0.5
+    parts.append(f"atempo={r:.5f}")
+    return ",".join(parts)
+
+
+def clip_keep_audio(photo: dict[str, Any], project_keep_audio: bool = False) -> bool:
+    """컷별 clip_audio('keep'/'mute'/빈값) 우선, 빈값이면 프로젝트 설정을 따른다."""
+    mode = str(photo.get("clip_audio") or "").strip().lower()
+    if mode == "keep":
+        return True
+    if mode == "mute":
+        return False
+    return bool(project_keep_audio)
 
 
 def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, duration: float | None = None,
                 index: int = 0, log: list[str] | None = None, color_grade: str | None = None,
-                punch: bool = False) -> dict[str, Any]:
+                punch: bool = False, project_keep_audio: bool = False) -> dict[str, Any]:
     """사진 1장 → Ken Burns 무빙 클립 / 동영상 클립 → 9:16 세로 크롭·배속 클립 MP4 로 렌더링한다."""
     dur = clamp_duration(duration if duration is not None else photo.get("duration", config.SAMPLE_DURATION))
+    keep_audio = clip_keep_audio(photo, project_keep_audio)
     # v1.4.0: Google Flow 결과 영상이 연결된 컷은 원본 사진 대신 그 동영상으로 9:16 세로 크롭/트리밍
     flow_rel = str(photo.get("flow_video_path") or "").strip()
     if flow_rel and (project_dir / flow_rel).exists():
         return _render_video_clip(project_dir, photo, out_path, dur, color_grade=color_grade, log=log,
-                                  src_rel=flow_rel, flow=True)
+                                  src_rel=flow_rel, flow=True, keep_audio=keep_audio)
     if photo.get("kind") == "video":
-        return _render_video_clip(project_dir, photo, out_path, dur, color_grade=color_grade, log=log)
+        return _render_video_clip(project_dir, photo, out_path, dur, color_grade=color_grade, log=log,
+                                  keep_audio=keep_audio)
     frames = max(2, int(round(dur * config.FPS)))
     camera = photo.get("camera") if photo.get("camera") in CAMERA_MOVES else "zoom_in"
     effect = photo.get("effect") if photo.get("effect") in EFFECTS else "none"
@@ -362,6 +418,9 @@ def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, durati
     grade = grade_filter(grade_id)
     grade_chain = f"{grade}," if grade else ""
     people = bool(photo.get("people"))
+    enhance = bool(photo.get("enhance"))   # v1.6.0 저해상도 사진 화질 보강(hqdn3d + 강한 unsharp)
+    enhance_pre = f"{config.ENHANCE_HQDN3D}," if enhance else ""
+    sharp = config.ENHANCE_UNSHARP if enhance else "unsharp=5:5:0.5:5:5:0.0"
     reverse = (index % 2 == 1)  # 좌우패닝 방향을 컷마다 번갈아
 
     src = project_dir / photo["file"]
@@ -376,6 +435,8 @@ def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, durati
     z, x, y = _kenburns_expr(camera, frames, reverse, punch=bool(punch and index == 0))
     kb = (f"zoompan=z='{z}':x='{x}':y='{y}':d={frames}:s={config.VIDEO_W}x{config.VIDEO_H}"
           f":fps={config.FPS}")
+    src_chain = f"[0:v]{enhance_pre}{kb}"
+    src_chain_plain = f"[0:v]{enhance_pre}{kb}"
 
     inputs: list[str] = ["-i", str(base_png)]
     if effect == "mist":
@@ -384,19 +445,19 @@ def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, durati
         inputs += ["-loop", "1", "-framerate", str(config.FPS), "-t", t_in, "-i", str(fog)]
         inputs += ["-loop", "1", "-framerate", str(config.FPS), "-t", t_in, "-i", str(fog)]
         fc = (
-            f"[0:v]{kb},format=rgba[kb];"
+            f"{src_chain},format=rgba[kb];"
             f"[1:v]format=rgba,colorchannelmixer=aa=0.95[fg1];"
             f"[2:v]format=rgba,colorchannelmixer=aa=0.55[fg2];"
             f"[kb][fg1]overlay=x='-34+22*sin(t*0.7)':y='-26-t*20':format=auto[k1];"
-            f"[k1][fg2]overlay=x='22-26*sin(t*0.5)':y='-74-t*13':format=auto,{grade_chain}unsharp=5:5:0.5:5:5:0.0,format=yuv420p[vout]"
+            f"[k1][fg2]overlay=x='22-26*sin(t*0.5)':y='-74-t*13':format=auto,{grade_chain}{sharp},format=yuv420p[vout]"
         )
     elif effect == "glow":
         # v1.3.0 글로우/햇살 빛번짐 — 밝은 부분을 크게 블러해 screen 블렌딩(따뜻한 햇살 번짐)
         fc = (
-            f"[0:v]{kb},format=gbrp,split=2[g0][g1];"
+            f"{src_chain},format=gbrp,split=2[g0][g1];"
             "[g1]gblur=sigma=18,eq=brightness=0.08:contrast=0.92:saturation=1.12[gl];"
             f"[g0][gl]blend=all_mode=screen:all_opacity=0.38,colorbalance=rs=0.04:gs=0.02:bs=-0.03,"
-            f"{grade_chain}unsharp=5:5:0.5:5:5:0.0,format=yuv420p[vout]"
+            f"{grade_chain}{sharp},format=yuv420p[vout]"
         )
     elif effect == "sparkle":
         rng = random.Random(int(hashlib.md5(f"{photo.get('id', '')}-{index}".encode()).hexdigest()[:8], 16))
@@ -405,7 +466,7 @@ def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, durati
         t_in = f"{dur + 0.3:.2f}"
         for _ in sparks:
             inputs += ["-loop", "1", "-framerate", str(config.FPS), "-t", t_in, "-i", str(sprite)]
-        parts = [f"[0:v]{kb},format=yuv420p[kb];"]
+        parts = [f"{src_chain},format=yuv420p[kb];"]
         prev = "kb"
         for j, sp in enumerate(sparks):
             idx = j + 1
@@ -416,10 +477,10 @@ def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, durati
                 f":enable='lt(mod(t+{sp['off']},{sp['period']}),{sp['on']})':format=auto[{nxt}];"
             )
             prev = nxt
-        parts.append(f"[{prev}]{grade_chain}unsharp=5:5:0.5:5:5:0.0,format=yuv420p[vout]")
+        parts.append(f"[{prev}]{grade_chain}{sharp},format=yuv420p[vout]")
         fc = "".join(parts)
     else:
-        fc = f"[0:v]{kb},{grade_chain}unsharp=5:5:0.5:5:5:0.0,format=yuv420p[vout]"
+        fc = f"{src_chain},{grade_chain}{sharp},format=yuv420p[vout]"
 
     args = ["-y", *inputs, "-filter_complex", fc, "-map", "[vout]", "-frames:v", str(frames),
             "-r", str(config.FPS), "-c:v", "libx264", "-preset", "fast", "-crf", "19",
@@ -430,7 +491,7 @@ def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, durati
         if log is not None:
             log.append(f"clip render failed ({photo.get('id')}); retry with plain zoom")
         # 효과 필터 실패 시 기본 엔진으로 한 번 더 시도 (안정성)
-        fc_plain = f"[0:v]{kb},{grade_chain}unsharp=5:5:0.5:5:5:0.0,format=yuv420p[vout]"
+        fc_plain = f"{src_chain_plain},{grade_chain}{sharp},format=yuv420p[vout]"
         args = ["-y", "-i", str(base_png), "-filter_complex", fc_plain, "-map", "[vout]", "-frames:v", str(frames),
                 "-r", str(config.FPS), "-c:v", "libx264", "-preset", "fast", "-crf", "19",
                 "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an", str(out_path)]
@@ -452,6 +513,7 @@ def render_clip(project_dir: Path, photo: dict[str, Any], out_path: Path, durati
         "color_grade": grade_id,
         "provider": "free",
         "punch": bool(punch and index == 0),
+        "enhance": enhance,
     }
 
 

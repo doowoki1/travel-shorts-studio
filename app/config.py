@@ -53,6 +53,24 @@ PROGRESS_BAR_RGB = (255, 107, 74)
 SFX_DIR = CACHE_DIR / "sfx"
 WHOOSH_DURATION = 0.25                  # 부드러운 우쉬 전환 효과음 길이(초)
 WHOOSH_VOLUME_DB = -22.0                # 컷 전환마다 음성과 겹치지 않게 낮은 볼륨으로 믹싱
+# v1.6.0 전환 SFX 4종 + 없음
+SFX_PRESETS: list[dict[str, str]] = [
+    {"id": "whoosh", "label": "💨 우쉬 (기본)", "desc": "0.25초 부드러운 바람 소리 — 차분한 전환"},
+    {"id": "pop", "label": "🫧 팝", "desc": "짧고 통통 튀는 팝 — 빠른 숏컷 전환에 경쾌"},
+    {"id": "ding", "label": "🔔 딩", "desc": "맑은 벨 소리 — 포인트 강조 전환"},
+    {"id": "click", "label": "🖱️ 클릭", "desc": "짧은 타격음 — 리듬감 있는 스냅"},
+    {"id": "none", "label": "🔇 없음", "desc": "전환 효과음을 넣지 않습니다"},
+]
+SFX_IDS: list[str] = [s["id"] for s in SFX_PRESETS]
+DEFAULT_SFX = "whoosh"
+
+# v1.6.0 비트 스냅 — BGM BPM 기준 2박/4박(1마디) 경계에 컷 전환을 맞춘다
+SNAP_BEATS_OPTIONS: list[dict[str, Any]] = [
+    {"id": 2, "label": "2박 경계", "desc": "빠른 비트감 — 2박마다 컷 전환"},
+    {"id": 4, "label": "4박(1마디)", "desc": "자연스러운 마디 경계 — 1마디마다 컷 전환"},
+]
+SNAP_BEAT_DEFAULT = 4
+BPM_MIN, BPM_MAX = 40, 220              # BGM BPM 추정·입력 범위
 
 # Gemini 모델 후보 — 신규 Google AI Studio 키에서 구 모델이 HTTP 404 를 반환하면 순서대로 자동 폴백
 GEMINI_MODEL_FALLBACKS: list[str] = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"]
@@ -64,7 +82,12 @@ SCENE_TYPES: list[str] = [
 CLIP_ENGINES: list[str] = ["", "free", "veo", "kling", "runway"]   # "" = 프로젝트 기본 엔진(자동)
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".webm")
 VIDEO_MAX_BYTES = 120 * 1024 * 1024    # 동영상 클립 업로드 상한
-VIDEO_CLIP_MAX_SOURCE = 3.5            # 동영상 클립은 원본 최대 3.5초 구간만 사용(배속·슬로우로 컷 길이에 맞춤)
+VIDEO_CLIP_MAX_SOURCE = 8.0            # v1.6.0 동영상 클립은 원본 최대 8초 구간까지 사용(컷 길이·속도에 맞춤)
+VIDEO_CLIP_MAX_SOURCE_LEGACY = 3.5    # v1.5.0 이하 기본값(참고용)
+CLIP_SPEED_MIN, CLIP_SPEED_MAX = 0.5, 2.0      # v1.6.0 동영상 클립 속도(0.5× 슬로우 ~ 2.0× 배속)
+CLIP_AUDIO_DUCK_DB = -10.0            # v1.6.0 클립 원음 유지 시 덕킹 레벨(dB)
+ENHANCE_HQDN3D = "hqdn3d=4:3:6:4.5"   # v1.6.0 저해상도 사진 화질 보강 — 노이즈 제거
+ENHANCE_UNSHARP = "unsharp=7:7:1.1:7:7:0.0"   # 화질 보강 시 샤프닝
 FLOW_CLIP_MAX_SOURCE = 12.0           # v1.4.0 Google Flow 결과 영상은 최대 12초까지 실시간 구간을 사용해 컷 길이에 맞춤
 HINT_TAG_X = 44                        # 컷 포인트 태그 좌상단 x
 HINT_TAG_Y = 104                       # 우측 상단 광고 배지(y=96)와 같은 줄, 겹치지 않게 좌측 배치
@@ -88,11 +111,54 @@ AD_BADGE_MARGIN_X = 44
 BGM_DIR = CACHE_DIR / "bgm"
 BGM_VOLUME_DB = -18.0                  # TTS 음성 위에 깔리는 BGM 기본 음량
 BGM_BUILTIN_SECONDS = 36.0             # 내장 BGM 1회 생성 길이(초) — 필요 시 루프 재생
-BGM_PRESETS: list[dict[str, str]] = [
-    {"id": "none", "label": "없음 (음성만)", "desc": "TTS 음성만 재생합니다."},
-    {"id": "wave", "label": "🌊 잔잔한 파도 앰비언트", "desc": "핑크노이즈 + 저역 LFO 파도 리듬 (무료 생성·캐시)"},
-    {"id": "lofi", "label": "🎹 몽환적 감성 패드 (Lo-fi)", "desc": "따뜻한 코드 사인파 패드 + 로우패스 (무료 생성·캐시)"},
+# v1.6.0 BGM 팩 6종 — BPM·무드 태그 포함(트렌드 오디오 · 비트 스냅용)
+BGM_PRESETS: list[dict[str, Any]] = [
+    {"id": "none", "label": "없음 (음성만)", "desc": "TTS 음성만 재생합니다.", "bpm": 0, "mood": "", "builtin": False},
+    {"id": "wave", "label": "🌊 잔잔한 파도 앰비언트", "desc": "핑크노이즈 + 저역 LFO 파도 리듬 (무료 생성·캐시)",
+     "bpm": 0, "mood": "잔잔·힐링", "builtin": True},
+    {"id": "lofi", "label": "🎹 몽환적 감성 패드 (Lo-fi)", "desc": "따뜻한 코드 사인파 패드 + 로우패스 (무료 생성·캐시)",
+     "bpm": 80, "mood": "몽환·감성", "builtin": True},
+    {"id": "house124", "label": "⚡ 업비트 하우스 (124 BPM)",
+     "desc": "4박 쿵쿵 킥 + 오프비트 하이햇 + 베이스 + 코드 스탭 (무료 생성·캐시)",
+     "bpm": 124, "mood": "신남·에너지", "builtin": True},
+    {"id": "tropical112", "label": "🌴 트로피컬 릴스 (112 BPM)",
+     "desc": "트로피컬 코드 플럭 + 셰이커 + 부드러운 킥 (무료 생성·캐시)",
+     "bpm": 112, "mood": "청량·여름", "builtin": True},
+    {"id": "cinematic85", "label": "🎬 시네마틱 앰비언트 (85 BPM)",
+     "desc": "웅장한 저역 패드 + 느린 펄스 드럼 (무료 생성·캐시)",
+     "bpm": 85, "mood": "웅장·감성", "builtin": True},
+    {"id": "acoustic96", "label": "🎸 어쿠스틱 칠 (96 BPM)",
+     "desc": "따뜻한 어쿠스틱 코드 플럭 + 소프트 셰이커 (무료 생성·캐시)",
+     "bpm": 96, "mood": "편안·카페", "builtin": True},
 ]
+BGM_BUILTIN_IDS: list[str] = [p["id"] for p in BGM_PRESETS if p.get("builtin")]
+
+# v1.6.0 다국어(대본·자막·TTS) — KO / EN / JA
+DEFAULT_LANGUAGE = "ko"
+LANGUAGES: list[dict[str, Any]] = [
+    {"id": "ko", "label": "한국어", "flag": "🇰🇷", "short": "KO", "default_voice": "ko-KR-SunHiNeural",
+     "title_max": 15, "sub_max": 18, "sec_per_char": 0.14, "max_chars_scale": 1.0},
+    {"id": "en", "label": "영어", "flag": "🇺🇸", "short": "EN", "default_voice": "en-US-AriaNeural",
+     "title_max": 28, "sub_max": 34, "sec_per_char": 0.065, "max_chars_scale": 2.2},
+    {"id": "ja", "label": "일본어", "flag": "🇯🇵", "short": "JA", "default_voice": "ja-JP-NanamiNeural",
+     "title_max": 16, "sub_max": 20, "sec_per_char": 0.11, "max_chars_scale": 0.85},
+]
+LANGUAGE_IDS: list[str] = [l["id"] for l in LANGUAGES]
+
+
+def language_meta(lang: str | None) -> dict[str, Any]:
+    for l in LANGUAGES:
+        if l["id"] == lang:
+            return l
+    return LANGUAGES[0]
+
+
+def hook_title_max(lang: str | None) -> int:
+    return int(language_meta(lang)["title_max"])
+
+
+def hook_sub_max(lang: str | None) -> int:
+    return int(language_meta(lang)["sub_max"])
 
 # 설정 화면/저장에 쓰는 API 키 슬롯 (key -> 메타)
 API_KEY_FIELDS: dict[str, dict[str, str]] = {
@@ -121,10 +187,20 @@ TTS_PROVIDERS: dict[str, dict[str, str]] = {
 }
 
 VOICES: list[dict[str, str]] = [
-    {"id": "ko-KR-SunHiNeural", "label": "선혜 · 여성 (밝고 친근한 톤)"},
-    {"id": "ko-KR-InJoonNeural", "label": "인준 · 남성 (차분한 내레이션)"},
-    {"id": "ko-KR-HyunsuMultilingualNeural", "label": "현수 · 남성 (다국어 멀티)"},
+    {"id": "ko-KR-SunHiNeural", "label": "선혜 · 여성 (밝고 친근한 톤)", "lang": "ko"},
+    {"id": "ko-KR-InJoonNeural", "label": "인준 · 남성 (차분한 내레이션)", "lang": "ko"},
+    {"id": "ko-KR-HyunsuMultilingualNeural", "label": "현수 · 남성 (다국어 멀티)", "lang": "ko"},
+    {"id": "en-US-AriaNeural", "label": "Aria · 여성 (밝고 또렷한 톤)", "lang": "en"},
+    {"id": "en-US-GuyNeural", "label": "Guy · 남성 (차분한 나레이션)", "lang": "en"},
+    {"id": "en-US-JennyNeural", "label": "Jenny · 여성 (친근한 여행 톤)", "lang": "en"},
+    {"id": "ja-JP-NanamiNeural", "label": "Nanami · 여성 (밝고 자연스러운 톤)", "lang": "ja"},
+    {"id": "ja-JP-KeitaNeural", "label": "Keita · 남성 (차분한 나레이션)", "lang": "ja"},
 ]
+
+
+def voices_for_language(lang: str | None) -> list[dict[str, str]]:
+    lid = language_meta(lang)["id"]
+    return [v for v in VOICES if v.get("lang") == lid] or VOICES[:1]
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "video_provider": "free",
@@ -302,6 +378,9 @@ def public_settings() -> dict[str, Any]:
         "default_color_grade": s.get("default_color_grade", DEFAULT_COLOR_GRADE),
         "default_bgm": s.get("default_bgm", "none"),
         "bgm_presets": BGM_PRESETS,
+        "sfx_presets": SFX_PRESETS,
+        "languages": LANGUAGES,
+        "snap_beats_options": SNAP_BEATS_OPTIONS,
         "keys": keys_public,
         "providers": providers,
         "voices": VOICES,
